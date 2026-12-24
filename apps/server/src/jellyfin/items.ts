@@ -12,10 +12,7 @@ import {
   viewableLibraries,
 } from "../api/views.ts";
 import { AuthError } from "../auth/errors.ts";
-import {
-  checkPermission,
-  loadPermissionScope,
-} from "../auth/permissions.ts";
+import { checkPermission, loadPermissionScope } from "../auth/permissions.ts";
 import type { Database } from "../db/client.ts";
 import { nextUp } from "../mediums/shows.ts";
 import { continueWatching } from "../playback/marks.ts";
