@@ -4,13 +4,15 @@ import {
   eq,
   gte,
   isNotNull,
+  isNull,
   ne,
+  or,
   type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Schema } from "effect";
-import { browseCardsById } from "../api/items.ts";
+import { browseCardsById, episodeSeason, showItem } from "../api/items.ts";
 import {
   decodeCursor,
   defaultPageSize,
@@ -24,6 +26,7 @@ import { AuthError } from "../auth/errors.ts";
 import { requirePermission, viewableLibraryIds } from "../auth/permissions.ts";
 import type { Database } from "../db/client.ts";
 import {
+  episodes,
   itemAncestors,
   items,
   libraries,
@@ -121,11 +124,27 @@ export async function continueViewing(
 
 const firstSession = alias(sessionRegistry, "first_session");
 
+/** The name a play keeps, worded like the web's `cardLabel`: `Show · S1, E2 · Title`, or `Title (1999)`. */
+function playTitle(item: {
+  title: string;
+  year: number | null;
+  showTitle: string | null;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  episodeEndNumber: number | null;
+}) {
+  if (item.showTitle === null)
+    return item.year === null ? item.title : `${item.title} (${item.year})`;
+  const end =
+    item.episodeEndNumber === null ? "" : `–E${item.episodeEndNumber}`;
+  return `${item.showTitle} · S${item.seasonNumber}, E${item.episodeNumber}${end} · ${item.title}`;
+}
+
 /**
  * Records a viewing in the watch history once it passes its medium's
  * threshold, or once it plays to where the Item counts as watched, then
- * keeps its played time current. A percentage of an unknown runtime never
- * passes. A play is keyed by its viewing's first session, so neither a
+ * keeps its played time and title current. A percentage of an unknown runtime
+ * never passes. A play is keyed by its viewing's first session, so neither a
  * repeated report nor a switch adds one.
  */
 export async function recordPlay(
@@ -145,9 +164,21 @@ export async function recordPlay(
           sessionRegistry.createdAt,
         ),
       medium: libraries.medium,
+      item: {
+        title: items.title,
+        year: items.year,
+        showTitle: showItem.title,
+        seasonNumber: episodeSeason.seasonNumber,
+        episodeNumber: episodes.episodeNumber,
+        episodeEndNumber: episodes.episodeEndNumber,
+      },
     })
     .from(sessionRegistry)
     .innerJoin(libraries, eq(libraries.id, version.libraryId))
+    .innerJoin(items, eq(items.id, sessionRegistry.itemId))
+    .leftJoin(episodes, eq(episodes.itemId, items.id))
+    .leftJoin(episodeSeason, eq(episodeSeason.itemId, episodes.seasonId))
+    .leftJoin(showItem, eq(showItem.id, episodeSeason.showId))
     .leftJoin(firstSession, eq(firstSession.id, sessionRegistry.firstSessionId))
     .where(eq(sessionRegistry.id, session.id))
     .limit(1);
@@ -160,6 +191,7 @@ export async function recordPlay(
         ? Number.POSITIVE_INFINITY
         : (threshold.value / 100) * version.durationSeconds;
   const current = {
+    title: playTitle(row.item),
     playMethod: row.playMethod,
     transcodeReasons: transcodeReasons(row.decision),
     playedSeconds: row.playedSeconds,
@@ -188,7 +220,7 @@ const instantText = (column: SQLWrapper) =>
 /**
  * Lists watch history newest first: the caller's own, or with `everyone`
  * every user's, which needs server:manage. Items the caller can no longer
- * view drop out.
+ * view drop out; a deleted Item's plays stay, with a null `item`.
  */
 export async function listHistory(
   db: Database,
@@ -210,6 +242,7 @@ export async function listHistory(
     .select({
       id: plays.id,
       itemId: plays.itemId,
+      title: plays.title,
       user: { id: users.id, displayName: users.displayName },
       playMethod: plays.playMethod,
       playedSeconds: plays.playedSeconds,
@@ -220,7 +253,7 @@ export async function listHistory(
     .where(
       and(
         input.everyone ? undefined : eq(plays.userId, actorId),
-        inLibraries(viewable, plays.itemId),
+        or(isNull(plays.itemId), inLibraries(viewable, plays.itemId)),
         key === undefined
           ? undefined
           : sql`(${plays.startedAt}, ${plays.id}) < (${key.addedAt}::timestamptz, ${key.id}::uuid)`,
@@ -235,15 +268,15 @@ export async function listHistory(
   const cards = new Map(
     (
       await browseCardsById(db, [
-        ...new Set(page.items.map((row) => row.itemId)),
+        ...new Set(page.items.flatMap((row) => row.itemId ?? [])),
       ])
     ).map((card) => [card.id, card]),
   );
   return {
-    items: page.items.flatMap(({ itemId, ...row }) => {
-      const item = cards.get(itemId);
-      return item === undefined ? [] : [{ ...row, item }];
-    }),
+    items: page.items.map(({ itemId, ...row }) => ({
+      ...row,
+      item: (itemId === null ? undefined : cards.get(itemId)) ?? null,
+    })),
     cursor: page.cursor === null ? null : `${cursorPrefix}${page.cursor}`,
   };
 }

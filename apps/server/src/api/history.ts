@@ -13,7 +13,10 @@ const HistoryUser = Schema.Struct({
 /** One recorded play: who watched what, when it started and for how long. */
 const Play = Schema.Struct({
   id: Schema.UUID,
-  item: BrowseCard,
+  /** The Item's full name, kept after the Item is deleted. */
+  title: Schema.String,
+  /** Null once the Item is deleted. */
+  item: Schema.NullOr(BrowseCard),
   user: HistoryUser,
   playMethod: PlayMethod,
   playedSeconds: Schema.Number,
