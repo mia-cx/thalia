@@ -201,8 +201,29 @@
     {
       "idx": 28,
       "version": "7",
-      "when": 1792560370684,
-      "tag": "0028_jellyfin_items",
+      "when": 1792557961317,
+      "tag": "0028_watch_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1792561718060,
+      "tag": "0029_viewing_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1792562129402,
+      "tag": "0030_scan_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798155076905,
+      "tag": "0031_jellyfin_items",
       "breakpoints": true
     }
   ]

@@ -425,6 +425,25 @@ export const Session = Schema.Struct({
   revokedAt: Schema.NullOr(Schema.String),
 });
 
+/** How long a play must run before it counts: minutes, or a share of the runtime. */
+export const WatchThreshold = Schema.Struct({
+  unit: Schema.Literal("minutes", "percent"),
+  value: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
+}).pipe(
+  Schema.filter(
+    (threshold) => threshold.unit === "minutes" || threshold.value <= 100,
+    { message: () => "a percentage is at most 100" },
+  ),
+);
+export type WatchThreshold = typeof WatchThreshold.Type;
+
+/** One threshold per medium. */
+export const WatchThresholds = Schema.Struct({
+  movies: WatchThreshold,
+  shows: WatchThreshold,
+});
+export type WatchThresholds = typeof WatchThresholds.Type;
+
 /** The server settings the admin reads; no secret ever appears. */
 export const ServerSettings = Schema.Struct({
   trustedProxyAddresses: Schema.Array(Schema.String),
@@ -436,6 +455,7 @@ export const ServerSettings = Schema.Struct({
   bitrateCapBps: Schema.NullOr(Schema.Int),
   allowCpu4k: Schema.Boolean,
   idleWindow: Schema.Struct({ start: Schema.String, end: Schema.String }),
+  watchThresholds: WatchThresholds,
   artworkStore: Schema.Struct({
     backend: Schema.Literal("colocated", "configured-path", "s3"),
     path: Schema.NullOr(Schema.String),
@@ -533,6 +553,23 @@ export const ScanStatus = Schema.Struct({
   }),
 });
 
+/** One whole-Library scan: live while running, then the Library's last-scan summary. */
+export const ScanRun = Schema.Struct({
+  id: Schema.UUID,
+  libraryId: Schema.UUID,
+  state: Schema.Literal("running", "completed", "failed", "interrupted"),
+  total: Schema.Int,
+  checked: Schema.Int,
+  added: Schema.Int,
+  changed: Schema.Int,
+  removed: Schema.Int,
+  unreadable: Schema.Int,
+  currentFolder: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  startedAt: Schema.String,
+  finishedAt: Schema.NullOr(Schema.String),
+});
+
 /** A cross-process event streamed to subscribed clients. */
 export const ApiEvent = Schema.Union(
   Schema.Struct({
@@ -553,6 +590,10 @@ export const ApiEvent = Schema.Union(
     kind: Schema.Literal("segment.ready"),
     sessionId: Schema.UUID,
     index: Schema.Int,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("scan.progress"),
+    run: ScanRun,
   }),
   Schema.Struct({
     kind: Schema.Literal("user-data.changed"),

@@ -1,5 +1,5 @@
 {
-  "id": "71ce07cc-816d-4872-aa70-0422722cb4e4",
+  "id": "0a9ef0fa-b721-44e2-965f-70774f9a8e56",
   "prevId": "2141b3ba-2b7e-4349-83e0-9de3dc500770",
   "version": "7",
   "dialect": "postgresql",
@@ -2711,78 +2711,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.jellyfin_items": {
-      "name": "jellyfin_items",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "item_id": {
-          "name": "item_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "library_id": {
-          "name": "library_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "jellyfin_items_library_idx": {
-          "name": "jellyfin_items_library_idx",
-          "columns": [
-            {
-              "expression": "library_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "jellyfin_items_item_id_items_id_fk": {
-          "name": "jellyfin_items_item_id_items_id_fk",
-          "tableFrom": "jellyfin_items",
-          "tableTo": "items",
-          "columnsFrom": ["item_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "jellyfin_items_library_id_libraries_id_fk": {
-          "name": "jellyfin_items_library_id_libraries_id_fk",
-          "tableFrom": "jellyfin_items",
-          "tableTo": "libraries",
-          "columnsFrom": ["library_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "jellyfin_items_pair_unique": {
-          "name": "jellyfin_items_pair_unique",
-          "nullsNotDistinct": false,
-          "columns": ["item_id", "library_id"]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.favourites": {
       "name": "favourites",
       "schema": "",
@@ -2872,6 +2800,155 @@
       },
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.plays": {
+      "name": "plays",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "item_id": {
+          "name": "item_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "play_method": {
+          "name": "play_method",
+          "type": "play_method",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "transcode_reasons": {
+          "name": "transcode_reasons",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "played_seconds": {
+          "name": "played_seconds",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "plays_user_started_idx": {
+          "name": "plays_user_started_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "plays_started_idx": {
+          "name": "plays_started_idx",
+          "columns": [
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "plays_user_id_users_id_fk": {
+          "name": "plays_user_id_users_id_fk",
+          "tableFrom": "plays",
+          "tableTo": "users",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "plays_item_id_items_id_fk": {
+          "name": "plays_item_id_items_id_fk",
+          "tableFrom": "plays",
+          "tableTo": "items",
+          "columnsFrom": ["item_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "plays_session_id_unique": {
+          "name": "plays_session_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["session_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "plays_played_check": {
+          "name": "plays_played_check",
+          "value": "\"plays\".\"played_seconds\" >= 0 and \"plays\".\"played_seconds\" < 'Infinity'::float8"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.progress": {
@@ -3614,6 +3691,25 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "played_seconds": {
+          "name": "played_seconds",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "reported_position": {
+          "name": "reported_position",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reported_at": {
+          "name": "reported_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -3707,7 +3803,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "session_registry_played_check": {
+          "name": "session_registry_played_check",
+          "value": "\"session_registry\".\"played_seconds\" >= 0 and \"session_registry\".\"played_seconds\" < 'Infinity'::float8"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.settings": {

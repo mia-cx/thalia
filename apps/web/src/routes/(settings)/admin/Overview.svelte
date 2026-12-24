@@ -16,12 +16,22 @@ import FormRow from "$lib/components/admin/FormRow.svelte";
 import LibraryStats from "$lib/components/admin/LibraryStats.svelte";
 import ListRow from "$lib/components/admin/ListRow.svelte";
 import ScanState from "$lib/components/admin/ScanState.svelte";
+import WatchTimeChart from "$lib/components/admin/WatchTimeChart.svelte";
 import { Button } from "$lib/components/ui/button/index.ts";
+import { Progress } from "$lib/components/ui/progress/index.ts";
 import { type FailureCode, readFailure } from "$lib/errors.ts";
 import { followEvents } from "$lib/events.ts";
+import { formatWatchTime, playMethods } from "$lib/history.ts";
 import { webBase } from "$lib/paths.js";
 import { resource } from "$lib/resource.svelte.ts";
-import type { ScanStatus } from "$lib/scan.ts";
+import {
+  failureReason,
+  runChanges,
+  runProgress,
+  runSummary,
+  type ScanRun,
+  type ScanStatus,
+} from "$lib/scan.ts";
 import {
   formatCount,
   type LibraryGaps,
@@ -37,7 +47,17 @@ const libraries = resource(() => client.libraries.list());
 const sessions = resource(() => client.playback.sessions());
 const freeSpace = resource(() => client.libraries.freeSpace());
 const summary = resource(() => client.libraries.summary());
+const insights = resource(() => client.history.insights());
 let scans = $state<Record<string, ScanStatus | null>>({});
+const scanRuns = resource(() => client.libraries.scanRuns());
+// Live runs from scan.progress, by library, over the loaded ones.
+let liveRuns = $state<Record<string, ScanRun>>({});
+const runs = $derived({
+  ...Object.fromEntries(
+    (scanRuns.data ?? []).map((run) => [run.libraryId, run]),
+  ),
+  ...liveRuns,
+});
 let stats = $state<readonly LibraryStatsData[]>([]);
 let gaps = $state<readonly LibraryGaps[]>([]);
 let statsFailures = $state<
@@ -93,6 +113,10 @@ const stateLabels: Record<Session["state"], string> = {
   playing: "Playing",
   stopped: "Stopped",
 };
+
+function playsCaption(entry: { plays: number; seconds: number }) {
+  return `${entry.plays === 1 ? "1 play" : `${formatCount(entry.plays)} plays`} · ${formatWatchTime(entry.seconds)}`;
+}
 
 function clientLabel(session: Session) {
   if (session.clientName === null) return "Unknown app";
@@ -201,6 +225,13 @@ void followEvents(
   (event) => {
     if (event.kind === "library.changed" || event.kind === "job.progress")
       void loadScans();
+    if (event.kind === "scan.progress") {
+      const previous = runs[event.run.libraryId];
+      liveRuns = { ...liveRuns, [event.run.libraryId]: event.run };
+      // Starting and finishing change the library's scan state too.
+      if (previous?.id !== event.run.id || previous.state !== event.run.state)
+        void loadScans();
+    }
     if (event.kind === "library.changed") {
       revisions = {
         ...revisions,
@@ -210,7 +241,10 @@ void followEvents(
       void freeSpace.reload();
       void summary.reload();
     }
-    if (event.kind === "session.state") void sessions.reload();
+    if (event.kind === "session.state") {
+      void sessions.reload();
+      if (event.state === "stopped") void insights.reload();
+    }
   },
   controller.signal,
 );
@@ -239,6 +273,41 @@ onDestroy(() => {
   clearInterval(timer);
 });
 </script>
+
+{#snippet runDetail(run: ScanRun)}
+  {#if run.state === "running"}
+    {@const progress = runProgress(run, Date.now())}
+    <span class="mt-1.5 flex flex-col gap-1">
+      <Progress
+        value={progress.fraction}
+        max={1}
+        aria-label="Scan progress"
+      />
+      <span class="block truncate text-footnote text-label-secondary tabular-nums"
+        >{progress.line}</span
+      >
+      <span class="block truncate text-footnote text-label-secondary tabular-nums"
+        >{runChanges(run)}</span
+      >
+      <span class="block truncate text-footnote text-label-secondary"
+        >{run.currentFolder ?? "\u00a0"}</span
+      >
+    </span>
+  {:else}
+    <span class="block truncate text-footnote text-label-secondary"
+      >{runSummary(run)}</span
+    >
+    {#if run.state === "failed"}
+      <span class="block text-footnote break-words text-destructive"
+        >{failureReason({ reason: "error", detail: run.error ?? "" })}</span
+      >
+    {:else if run.state === "completed"}
+      <span class="block truncate text-footnote text-label-secondary tabular-nums"
+        >{runChanges(run)}</span
+      >
+    {/if}
+  {/if}
+{/snippet}
 
 <AdminPage title="Overview">
   <FormGroup title="Health" loading={health === undefined ? 2 : undefined}>
@@ -338,13 +407,22 @@ onDestroy(() => {
   >
     {#if libraries.data !== undefined}
       {#each libraries.data as library (library.id)}
+        {@const run = runs[library.id]}
         <ListRow
           title={library.name}
           caption={mediumLabels[library.medium]}
           href="{webBase}/admin/libraries/{library.id}"
+          detail={run === undefined ? undefined : scanRun}
         >
-          <ScanState status={scans[library.id]} />
+          {#if run === undefined}
+            <ScanState status={scans[library.id]} />
+          {/if}
         </ListRow>
+        {#snippet scanRun()}
+          {#if run !== undefined}
+            {@render runDetail(run)}
+          {/if}
+        {/snippet}
       {:else}
         <div class="relative min-h-12 px-4 py-2.5">
           <span class="text-subheadline text-label-secondary"
@@ -452,5 +530,86 @@ onDestroy(() => {
       >
     {/snippet}
   </FormGroup>
+  <FormGroup
+    title="Watch time"
+    loading={insights.data === undefined && !insights.failure ? 3 : undefined}
+    failure={insights.failure ?? undefined}
+  >
+    {#if insights.data !== undefined}
+      <WatchTimeChart weeks={insights.data.weeks} />
+    {/if}
+    {#snippet actions()}
+      {#if insights.failure}
+        <Button
+          variant="secondary"
+          onclick={() => insights.reload()}
+          disabled={insights.loading}>Try again</Button
+        >
+      {/if}
+    {/snippet}
+  </FormGroup>
+
+  {#if insights.data !== undefined}
+    {@const data = insights.data}
+    {@const methodTotal =
+      data.methods.directPlay + data.methods.remux + data.methods.transcode}
+    <FormGroup title="Top titles" description="Last 12 weeks">
+      {#each data.topTitles as entry (entry.item.id)}
+        {@const href = itemHref(entry.item)}
+        <ListRow
+          title={cardLabel(entry.item)}
+          caption={playsCaption(entry)}
+          href={href ?? undefined}
+        >
+          {#snippet leading()}
+            <span class="block w-8 shrink-0">
+              <Artwork
+                artworkId={entry.item.posterArtworkId}
+                title={cardLabel(entry.item)}
+                sizes="2rem"
+                kind={entry.item.kind}
+                fallbackTitle={false}
+              />
+            </span>
+          {/snippet}
+        </ListRow>
+      {:else}
+        <div class="relative min-h-12 px-4 py-2.5">
+          <span class="text-subheadline text-label-secondary"
+            >Nothing watched yet.</span
+          >
+        </div>
+      {/each}
+    </FormGroup>
+
+    <FormGroup title="Top users" description="Last 12 weeks">
+      {#each data.topUsers as entry (entry.user.id)}
+        <ListRow
+          title={entry.user.displayName}
+          caption={playsCaption(entry)}
+          href="{webBase}/admin/users/{entry.user.id}"
+        />
+      {:else}
+        <div class="relative min-h-12 px-4 py-2.5">
+          <span class="text-subheadline text-label-secondary"
+            >Nothing watched yet.</span
+          >
+        </div>
+      {/each}
+    </FormGroup>
+
+    <FormGroup title="Direct play and transcoding" description="Last 12 weeks">
+      {#each playMethods as { key, label } (key)}
+        {@const seconds = data.methods[key]}
+        <FormRow {label} inline>
+          <span class="text-subheadline text-label-secondary tabular-nums"
+            >{formatWatchTime(seconds)}{methodTotal > 0
+              ? ` · ${Math.round((seconds / methodTotal) * 100)}%`
+              : ""}</span
+          >
+        </FormRow>
+      {/each}
+    </FormGroup>
+  {/if}
 </AdminPage>
 
