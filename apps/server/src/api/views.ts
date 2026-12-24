@@ -12,11 +12,8 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias, type PgSelect } from "drizzle-orm/pg-core";
-import {
-  checkPermission,
-  permittedVersionIds,
-  viewableLibraryIds,
-} from "../auth/permissions.ts";
+import { permittedVersionIds } from "../auth/permissions.ts";
+import { loadVisibility, type Visibility } from "../auth/visibility.ts";
 import type { Database } from "../db/client.ts";
 import {
   artwork,
@@ -38,7 +35,6 @@ import {
   streams,
   versions,
 } from "../db/schema/index.ts";
-import { homeLibraryId, inLibraries } from "../libraries/membership.ts";
 import { listSubtitles, type StoredSubtitle } from "../subtitles/store.ts";
 
 type ItemKind = (typeof items.kind.enumValues)[number];
@@ -52,9 +48,14 @@ export type ItemViewSort =
   | "number"
   | "played";
 
-/** Which Items to list and how. Every filter narrows the libraries the caller may view. */
+/** One Item as it sits in one Library: the Library holds a Version on or below it. */
+export type ItemPair = { readonly itemId: string; readonly libraryId: string };
+
+/** Which Item pairs to list and how. Every filter narrows what the caller can see. */
 export type ItemViewQuery = {
   readonly libraryIds?: readonly string[];
+  /** Exactly these pairs, where the caller can see them. */
+  readonly pairs?: readonly ItemPair[];
   /** Direct children of an Item; null lists the library roots. */
   readonly parentId?: string | null;
   /** Every descendant of an Item, at any depth. */
@@ -125,10 +126,18 @@ function streamLanguages(
       and ${inArray(streams.language, [...languages])})`;
 }
 
-const viewFields = {
+// Translation layers show one Item once per Library holding a Version on or below it.
+const memberLibraries = sql`lateral (
+  select distinct member_version.library_id from item_ancestors member
+  join versions member_version on member_version.item_id = member.descendant_id
+  where member.ancestor_id = "items"."id"
+) as pair`;
+const pairLibrary = sql<string>`pair.library_id`;
+
+const viewFields = (visibility: Visibility) => ({
   id: items.id,
   kind: items.kind,
-  libraryId: sql<string>`${homeLibraryId()}`.as("library_id"),
+  libraryId: sql<string>`${pairLibrary}`.as("library_id"),
   parentId: items.parentId,
   title: items.title,
   year: items.year,
@@ -152,16 +161,20 @@ const viewFields = {
   backdrop: selectedArtwork("items", "backdrop").as("backdrop"),
   logo: selectedArtwork("items", "logo").as("logo"),
   thumb: selectedArtwork("items", "thumb").as("thumb"),
-  // The first imported Version in label order, as the detail screen lists them.
+  // The Library's first imported Version in label order, as its sources list them.
   durationSeconds: sql<number | null>`(
     select ${versions.durationSeconds} from ${versions}
     where ${versions.itemId} = ${items.id} and ${versions.origin} = 'imported'
+      and ${versions.libraryId} = ${pairLibrary}
     order by ${versions.label}, ${versions.id}
     limit 1
   )`.as("duration_seconds"),
   childCount: sql<number>`(
-    select count(*)::int from ${items} as child where child.parent_id = ${items.id}
+    select count(*)::int from ${items} as child
+    where child.parent_id = ${items.id}
+      and ${visibility.item(sql.raw("child.id"), pairLibrary)}
   )`.as("child_count"),
+  viewable: visibility.viewable().as("viewable"),
   providerIds: sql<Record<string, string>>`(
     select coalesce(jsonb_object_agg(${providerIds.provider}, ${providerIds.value}), '{}'::jsonb)
     from ${providerIds} where ${providerIds.itemId} = ${items.id}
@@ -173,7 +186,7 @@ const viewFields = {
   favourite: sql<boolean>`${favourites.id} is not null`.as("favourite"),
   rating: ratings.value,
   liked: ratings.liked,
-};
+});
 
 const sortColumns: Record<ItemViewSort, SQL[]> = {
   title: [sql`${items.title}`],
@@ -197,18 +210,28 @@ function orderOf(sort: ItemViewQuery["sort"]): SQL[] {
       ),
     ),
     asc(items.id),
+    asc(pairLibrary),
   ];
 }
 
-function filtersOf(viewable: string[], query: ItemViewQuery) {
-  const requested = query.libraryIds;
-  const scope =
-    requested === undefined
-      ? viewable
-      : viewable.filter((id) => requested.includes(id));
-  const { parentId, ancestorId, kinds, ids, search } = query;
+function filtersOf(visibility: Visibility, query: ItemViewQuery) {
+  const { parentId, ancestorId, kinds, ids, search, pairs } = query;
   return and(
-    inLibraries(scope),
+    visibility.item(undefined, pairLibrary),
+    query.libraryIds === undefined
+      ? undefined
+      : inArray(pairLibrary, [...query.libraryIds]),
+    pairs === undefined
+      ? undefined
+      : pairs.length
+        ? sql`(${items.id}, ${pairLibrary}) in (${sql.join(
+            pairs.map(
+              ({ itemId, libraryId }) =>
+                sql`(${itemId}::uuid, ${libraryId}::uuid)`,
+            ),
+            sql`, `,
+          )})`
+        : sql`false`,
     parentId === undefined
       ? undefined
       : parentId === null
@@ -295,9 +318,10 @@ function filtersOf(viewable: string[], query: ItemViewQuery) {
   );
 }
 
-// Every join adds at most one row per Item, so a count over the same joins stays exact.
+// One row per Item and member Library; every other join adds at most one, so a count over the same joins stays exact.
 function withJoins<T extends PgSelect>(query: T, userId: string) {
   return query
+    .innerJoin(memberLibraries, sql`true`)
     .leftJoin(movies, eq(movies.itemId, items.id))
     .leftJoin(shows, eq(shows.itemId, items.id))
     .leftJoin(ownSeason, eq(ownSeason.itemId, items.id))
@@ -329,10 +353,14 @@ type ViewRow = Awaited<ReturnType<typeof selectViews>>[number];
 function selectViews(
   db: Database,
   userId: string,
+  visibility: Visibility,
   where: SQL | undefined,
   query: ItemViewQuery,
 ) {
-  let select = withJoins(db.select(viewFields).from(items).$dynamic(), userId)
+  let select = withJoins(
+    db.select(viewFields(visibility)).from(items).$dynamic(),
+    userId,
+  )
     .where(where)
     .orderBy(...orderOf(query.sort))
     .offset(query.offset ?? 0);
@@ -357,10 +385,15 @@ function toView(row: ViewRow) {
     favourite,
     rating,
     liked,
+    viewable,
     ...item
   } = row;
   return {
     ...item,
+    // A container shown only for what it holds keeps its title and artwork.
+    ...(viewable
+      ? {}
+      : { overview: null, contentRating: null, genres: [], tags: [] }),
     show:
       showId === null || showTitle === null
         ? null
@@ -382,48 +415,55 @@ function toView(row: ViewRow) {
   };
 }
 
-/** One Item as a translation layer shows it: medium fields, selected artwork, provider ids and the caller's marks. */
+/**
+ * One Item in one Library as a translation layer shows it: medium fields,
+ * selected artwork, provider ids and the caller's marks, which belong to the
+ * Item and so read the same in every Library. `libraryId` is the pair's
+ * Library, and `childCount` and `durationSeconds` count only what it holds.
+ */
 export type ItemView = ReturnType<typeof toView>;
 
-/** Reads one visible Item; a denied Item reads as absent in translation layers. */
+/** Reads one Item in one Library the caller can see, if only as a container; anything else reads as absent. */
 export async function getItemView(
   db: Database,
   userId: string,
-  itemId: string,
+  { itemId, libraryId }: ItemPair,
 ) {
-  const [row] = await db
-    .select({ id: items.id })
-    .from(items)
-    .where(eq(items.id, itemId));
-  if (
-    !row ||
-    !(await checkPermission(db, userId, "view", { type: "item", id: itemId }))
-  )
-    return undefined;
-  const [view] = await selectViews(db, userId, eq(items.id, itemId), {});
+  const visibility = await loadVisibility(db, userId);
+  const [view] = await selectViews(
+    db,
+    userId,
+    visibility,
+    and(
+      eq(items.id, itemId),
+      sql`${pairLibrary} = ${libraryId}::uuid`,
+      visibility.item(undefined, pairLibrary),
+    ),
+    {},
+  );
   return view ? toView(view) : undefined;
 }
 
 /**
  * Lists Item views the user may see, offset-paged, with the total that match.
- * Items outside the user's viewable libraries never match, so a denied id reads as absent.
+ * Hidden Items never match, so a denied id reads as absent.
  */
 export async function listItemViews(
   db: Database,
   userId: string,
   query: ItemViewQuery,
 ): Promise<{ items: ItemView[]; total: number }> {
-  const viewable = await viewableLibraryIds(db, userId);
-  const where = filtersOf(viewable, query);
-  if (viewable.length === 0) return { items: [], total: 0 };
-  const matching = db
-    .$with("member_items")
-    .as(
-      withJoins(
-        db.select({ id: items.id }).from(items).$dynamic(),
-        userId,
-      ).where(where),
-    );
+  const visibility = await loadVisibility(db, userId);
+  const where = filtersOf(visibility, query);
+  const matching = db.$with("member_items").as(
+    withJoins(
+      db
+        .select({ id: items.id, libraryId: pairLibrary.as("library_id") })
+        .from(items)
+        .$dynamic(),
+      userId,
+    ).where(where),
+  );
   const total = db
     .select({ total: count().as("total") })
     .from(matching)
@@ -431,7 +471,8 @@ export async function listItemViews(
   const page = selectViews(
     db,
     userId,
-    inArray(items.id, db.select({ id: matching.id }).from(matching)),
+    visibility,
+    sql`(${items.id}, ${pairLibrary}) in (select ${matching.id}, ${matching.libraryId} from ${matching})`,
     query,
   ).as("catalogue_page");
   // The count survives an empty/out-of-range page; both sides share one filtered CTE and one statement.
@@ -450,14 +491,19 @@ export async function listItemViews(
  * Lists the imported video Versions of an Item the user may view, in label
  * order, each with its one File and that File's Streams in index order. A
  * Version split over several Files is left out, since playback cannot open it.
+ * Given a Library, only that Library's Versions.
  */
 export async function listVersionViews(
   db: Database,
   userId: string,
   itemId: string,
+  libraryId?: string,
 ) {
-  if (!(await getItemView(db, userId, itemId))) return [];
-  return (await loadVersionViews(db, userId, [itemId], true)).get(itemId) ?? [];
+  const all =
+    (await loadVersionViews(db, userId, [itemId], true)).get(itemId) ?? [];
+  return libraryId === undefined
+    ? all
+    : all.filter((version) => version.libraryId === libraryId);
 }
 
 /**
@@ -624,10 +670,9 @@ export type VersionView = {
   externalSubtitles: (StoredSubtitle & { index: number })[];
 };
 
-/** Lists the libraries a user may view, by name. */
+/** Lists the libraries a user may view or that hold an Item they can see, by name. */
 export async function viewableLibraries(db: Database, userId: string) {
-  const viewable = await viewableLibraryIds(db, userId);
-  if (viewable.length === 0) return [];
+  const visibility = await loadVisibility(db, userId);
   return db
     .select({
       id: libraries.id,
@@ -635,7 +680,7 @@ export async function viewableLibraries(db: Database, userId: string) {
       medium: libraries.medium,
     })
     .from(libraries)
-    .where(inArray(libraries.id, viewable))
+    .where(visibility.library())
     .orderBy(asc(libraries.name), asc(libraries.id));
 }
 
@@ -645,8 +690,7 @@ export async function listLibraryFacets(
   userId: string,
   query: ItemViewQuery = {},
 ) {
-  const viewable = await viewableLibraryIds(db, userId);
-  const where = filtersOf(viewable, query);
+  const where = filtersOf(await loadVisibility(db, userId), query);
   const matching = withJoins(
     db.select({ id: items.id }).from(items).$dynamic(),
     userId,
@@ -708,11 +752,12 @@ export async function listContributorCredits(
   userId: string,
   query: ItemViewQuery = {},
 ) {
-  const viewable = await viewableLibraryIds(db, userId);
+  const visibility = await loadVisibility(db, userId);
+  // A container shown only for what it holds shows no credits.
   const matching = withJoins(
     db.select({ id: items.id }).from(items).$dynamic(),
     userId,
-  ).where(filtersOf(viewable, query));
+  ).where(and(filtersOf(visibility, query), visibility.viewable()));
   return db
     .select({
       id: contributors.id,
@@ -744,11 +789,11 @@ export async function countItemKinds(
   userId: string,
   query: ItemViewQuery = {},
 ) {
-  const viewable = await viewableLibraryIds(db, userId);
+  const visibility = await loadVisibility(db, userId);
   return withJoins(
     db.select({ kind: items.kind, total: count() }).from(items).$dynamic(),
     userId,
   )
-    .where(filtersOf(viewable, query))
+    .where(filtersOf(visibility, query))
     .groupBy(items.kind);
 }
