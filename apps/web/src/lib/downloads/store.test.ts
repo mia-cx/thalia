@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { get } from "svelte/store";
 import { createDownloads, type DownloadFile } from "./store.ts";
+import { itemDetail } from "./testing.ts";
 
 // An in-memory OPFS stand-in at the FileSystemDirectoryHandle boundary:
 // writables stage bytes that swap into the file only on close().
@@ -14,6 +15,9 @@ class FakeFile {
   }
   async text() {
     return new TextDecoder().decode(this.data);
+  }
+  stream() {
+    return new Blob([this.data.slice()]).stream();
   }
 }
 
@@ -253,6 +257,7 @@ const input = {
   bytes: bytes.length,
   container: "mp4",
   streams: [],
+  detail: null,
 };
 
 function makeStore(
@@ -554,6 +559,57 @@ describe("downloads store", () => {
     expect(get(complete).storage?.downloads).toBe(0);
   });
 
+  test("a download keeps its artwork until no download draws it", async () => {
+    const root = new FakeDir();
+    const file = fakeFetch(bytes);
+    const artworkRequests: string[] = [];
+    const transport = (async (url: string, init?: RequestInit) => {
+      if (!url.startsWith("/api/artwork/")) return file.transport(url, init);
+      artworkRequests.push(url);
+      return new Response(`bytes of ${url.split("?")[0]}`);
+    }) as unknown as typeof fetch;
+    const { storage } = fakeStorage();
+    const store = makeStore(root, transport, storage);
+    const show = {
+      id: "show",
+      title: "Severance",
+      posterArtworkId: "show-poster",
+      backdropArtworkId: null,
+      logoArtworkId: null,
+    };
+    const first = {
+      ...input,
+      detail: itemDetail({ kind: "episode", show, thumbArtworkId: "thumb-1" }),
+    };
+    const second = {
+      ...input,
+      versionId: "01900000-0000-7000-8000-000000000003",
+      detail: itemDetail({ kind: "episode", show, thumbArtworkId: "thumb-2" }),
+    };
+    await store.start(first);
+    await store.start(second);
+    await waitFor(() =>
+      get(store).records.every((record) => record.state === "complete"),
+    );
+    const saved = () =>
+      [
+        ...(root.dirs.get("downloads")?.dirs.get("artwork")?.files.keys() ??
+          []),
+      ].sort();
+    expect(saved()).toEqual(["show-poster", "thumb-1", "thumb-2"]);
+    // The shared Show poster is fetched once.
+    expect(artworkRequests).toEqual([
+      "/api/artwork/show-poster?width=480",
+      "/api/artwork/thumb-1?width=1920",
+      "/api/artwork/thumb-2?width=1920",
+    ]);
+
+    await store.remove(first.versionId);
+    expect(saved()).toEqual(["show-poster", "thumb-2"]);
+    await store.remove(second.versionId);
+    expect(saved()).toEqual([]);
+  });
+
   test("restore picks a mid-download record up as paused and resume finishes it", async () => {
     const root = new FakeDir();
     const gate = deferred();
@@ -581,12 +637,73 @@ describe("downloads store", () => {
     const snapshot = get(restored);
     expect(snapshot.ready).toBe(true);
     expect(snapshot.records).toEqual([
-      { ...input, written: 16, state: "paused", etag: null },
+      {
+        ...input,
+        written: 16,
+        state: "paused",
+        etag: null,
+        subtitles: [],
+        fileName: null,
+      },
     ]);
     await restored.resume(input.versionId);
     await waitFor(() => get(restored).records[0]?.state === "complete");
     expect(resumed.calls[0]?.range).toBe("bytes=16-");
     expect(fileOf(root)).toEqual(bytes);
+  });
+
+  test("the Item's stored subtitles save with the download and delete with it", async () => {
+    const root = new FakeDir();
+    const media = fakeFetch(bytes).transport;
+    const srt = "1\n00:00:00,000 --> 00:00:01,000\nHello\n";
+    const transport = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/en.srt")) return new Response(srt);
+      if (url.endsWith("/fr.ass")) return new Response(null, { status: 404 });
+      return media(url, init);
+    }) as typeof fetch;
+    const store = makeStore(root, transport, fakeStorage().storage);
+    const track = { forced: false, hearingImpaired: false };
+    await store.start({
+      ...input,
+      subtitles: [
+        {
+          ...track,
+          language: "en",
+          format: "srt",
+          url: `/api/subtitles/${input.itemId}/en.srt`,
+        },
+        {
+          ...track,
+          language: "fr",
+          format: "ass",
+          url: `/api/subtitles/${input.itemId}/fr.ass`,
+        },
+      ],
+    });
+    await waitFor(() => get(store).records[0]?.state === "complete");
+    const name = `${input.versionId}.en.srt`;
+    expect(get(store).records[0]?.subtitles).toEqual([
+      { ...track, language: "en", format: "srt", name },
+    ]);
+    expect(await (await store.file(name)).text()).toBe(srt);
+    await store.remove(input.versionId);
+    expect([...(root.dirs.get("downloads")?.files.keys() ?? [])]).toEqual([
+      "index.json",
+    ]);
+  });
+
+  test("restore finishes a record whose whole file landed before its index entry did", async () => {
+    const root = new FakeDir();
+    await seedIndex(
+      root,
+      [{ ...input, written: 0, state: "downloading", etag: null }],
+      bytes,
+    );
+    const { transport, calls } = fakeFetch(bytes);
+    const store = makeStore(root, transport, fakeStorage().storage);
+    await store.restore();
+    expect(get(store).records[0]?.state).toBe("complete");
+    expect(calls).toEqual([]);
   });
 
   test("a refused persist still completes and is asked once across starts", async () => {
@@ -711,7 +828,14 @@ describe("downloads store", () => {
     const snapshot = get(store);
     expect(snapshot.ready).toBe(true);
     expect(snapshot.records).toEqual([
-      { ...input, written: 8, state: "paused", etag: null },
+      {
+        ...input,
+        written: 8,
+        state: "paused",
+        etag: null,
+        subtitles: [],
+        fileName: null,
+      },
     ]);
   });
 
@@ -845,6 +969,161 @@ function channelPair() {
   });
   return [make(listenersA, listenersB), make(listenersB, listenersA)] as const;
 }
+
+describe("downloads in a folder on disk", () => {
+  const movie = { ...input, title: "Arrival (2016)", container: "mkv" };
+
+  function folderStore(root: FakeDir, folder: FakeDir | undefined) {
+    return createDownloads({
+      root: async () => root as unknown as FileSystemDirectoryHandle,
+      open: (id) => openFake(root, id),
+      fetch: fakeFetch(bytes).transport,
+      storage: fakeStorage().storage,
+      folder: async () => folder as unknown as FileSystemDirectoryHandle,
+    });
+  }
+
+  const manifestOf = (folder: FakeDir) =>
+    JSON.parse(
+      new TextDecoder().decode(
+        folder.dirs.get(".thalia")?.files.get("downloads.json"),
+      ),
+    ) as { versionId: string; fileName: string }[];
+
+  test("a finished download lands in the linked folder under the Item's name, and moves back", async () => {
+    const root = new FakeDir();
+    const folder = new FakeDir();
+    const store = folderStore(root, folder);
+    await store.start(movie);
+    await waitFor(() => get(store).records[0]?.fileName !== null);
+
+    expect(folder.files.get("Arrival (2016).mkv")).toEqual(bytes);
+    expect(fileOf(root)).toBeUndefined();
+    expect(manifestOf(folder)).toEqual([
+      expect.objectContaining({
+        versionId: movie.versionId,
+        fileName: "Arrival (2016).mkv",
+      }),
+    ]);
+    expect(get(store).storage?.downloads).toBe(0);
+
+    await store.move(movie.versionId, "browser");
+    expect(get(store).records[0]?.fileName).toBeNull();
+    expect(fileOf(root)).toEqual(bytes);
+    expect(folder.files.has("Arrival (2016).mkv")).toBe(false);
+    expect(manifestOf(folder)).toEqual([]);
+  });
+
+  test("a saved subtitle moves with its download, beside it in the folder, and back", async () => {
+    const root = new FakeDir();
+    const folder = new FakeDir();
+    // The user's own file, which the download must not overwrite.
+    const theirs = new TextEncoder().encode("theirs");
+    folder.files.set("Arrival (2016).en.srt", theirs);
+    const srt = "1\n00:00:00,000 --> 00:00:01,000\nHello\n";
+    const media = fakeFetch(bytes).transport;
+    const store = createDownloads({
+      root: async () => root as unknown as FileSystemDirectoryHandle,
+      open: (id) => openFake(root, id),
+      fetch: (async (url: string, init?: RequestInit) =>
+        url.endsWith("/en.srt")
+          ? new Response(srt)
+          : media(url, init)) as typeof fetch,
+      storage: fakeStorage().storage,
+      folder: async () => folder as unknown as FileSystemDirectoryHandle,
+    });
+    const name = `${movie.versionId}.en.srt`;
+    await store.start({
+      ...movie,
+      subtitles: [
+        {
+          language: "en",
+          format: "srt",
+          forced: false,
+          hearingImpaired: false,
+          url: `/api/subtitles/${movie.itemId}/en.srt`,
+        },
+      ],
+    });
+    await waitFor(() => get(store).records[0]?.fileName !== null);
+
+    expect(get(store).records[0]?.fileName).toBe("Arrival (2016) (2).mkv");
+    expect(
+      new TextDecoder().decode(folder.files.get("Arrival (2016) (2).en.srt")),
+    ).toBe(srt);
+    expect(folder.files.get("Arrival (2016).en.srt")).toBe(theirs);
+    expect(root.dirs.get("downloads")?.files.has(name)).toBe(false);
+    expect(await (await store.file(name)).text()).toBe(srt);
+
+    await store.move(movie.versionId, "browser");
+    expect(folder.files.has("Arrival (2016) (2).en.srt")).toBe(false);
+    expect(await (await store.file(name)).text()).toBe(srt);
+  });
+
+  test("a later session whose index already lists the folder's downloads rewrites nothing", async () => {
+    const root = new FakeDir();
+    const folder = new FakeDir();
+    const first = folderStore(root, folder);
+    await first.start(movie);
+    await waitFor(() => get(first).records[0]?.fileName !== null);
+    const index = root.dirs.get("downloads")?.files.get("index.json");
+
+    const later = folderStore(root, folder);
+    await later.restore();
+    expect(get(later).records).toEqual([
+      expect.objectContaining({ fileName: "Arrival (2016).mkv" }),
+    ]);
+    expect(root.dirs.get("downloads")?.files.get("index.json")).toBe(index);
+  });
+
+  test("a later session lists the downloads its folder holds, and unlinking leaves the files", async () => {
+    const folder = new FakeDir();
+    folder.files.set("Arrival (2016).mkv", bytes);
+    const manifest = await folder.getDirectoryHandle(".thalia", {
+      create: true,
+    });
+    manifest.files.set(
+      "downloads.json",
+      new TextEncoder().encode(
+        JSON.stringify([
+          {
+            ...movie,
+            written: bytes.length,
+            state: "complete",
+            etag: null,
+            fileName: "Arrival (2016).mkv",
+          },
+          {
+            ...movie,
+            versionId: "deleted-by-hand",
+            written: bytes.length,
+            state: "complete",
+            etag: null,
+            fileName: "Gone.mkv",
+          },
+        ]),
+      ),
+    );
+    const store = folderStore(new FakeDir(), folder);
+    await store.restore();
+    expect(get(store).records).toEqual([
+      expect.objectContaining({
+        versionId: movie.versionId,
+        state: "complete",
+        fileName: "Arrival (2016).mkv",
+      }),
+    ]);
+    expect(
+      new TextDecoder().decode(
+        await (await store.file(movie.versionId)).arrayBuffer(),
+      ),
+    ).toBe(new TextDecoder().decode(bytes));
+
+    await store.release();
+    expect(get(store).records).toEqual([]);
+    expect(folder.files.get("Arrival (2016).mkv")).toEqual(bytes);
+  });
+});
 
 describe("downloads across tabs", () => {
   const otherBytes = Uint8Array.from({ length: 64 }, (_, i) => 200 - i);

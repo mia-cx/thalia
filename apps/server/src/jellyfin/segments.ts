@@ -4,6 +4,7 @@ import { AuthError } from "../auth/errors.ts";
 import { files } from "../db/schema/index.ts";
 import { creditsStartSeconds } from "../mediums/video-common/credits.ts";
 import { json, type Route, type UserContext } from "./http.ts";
+import { resolvePair } from "./ids.ts";
 import { requiredGuid, ticksPerSecond, toGuid } from "./request.ts";
 
 /** A deterministic GUID per Version and segment type, so clients can cache the segment. */
@@ -25,8 +26,9 @@ async function segmentGuid(versionId: string, type: string) {
  * empty list, which clients read as "no skip buttons".
  */
 async function segments({ db, caller, query, params }: UserContext) {
-  const itemId = requiredGuid(params.itemId);
-  const view = await getItemView(db, caller.user.id, itemId);
+  const id = requiredGuid(params.itemId);
+  const pair = await resolvePair(db, id);
+  const view = await getItemView(db, caller.user.id, pair);
   if (view === undefined) throw new AuthError("NOT_FOUND");
   const include = new Set(
     query.list("includeSegmentTypes").map((type) => type.toLowerCase()),
@@ -34,7 +36,12 @@ async function segments({ db, caller, query, params }: UserContext) {
   const segments = [];
   if (include.size === 0 || include.has("outro")) {
     // The default Version is the first view, as PlaybackInfo's default source.
-    const [version] = await listVersionViews(db, caller.user.id, itemId);
+    const [version] = await listVersionViews(
+      db,
+      caller.user.id,
+      pair.itemId,
+      pair.libraryId,
+    );
     if (version !== undefined) {
       const duration = version.durationSeconds ?? version.file.durationSeconds;
       const [file] = await db
@@ -49,7 +56,7 @@ async function segments({ db, caller, query, params }: UserContext) {
       if (start !== null && duration !== null)
         segments.push({
           Id: await segmentGuid(version.id, "Outro"),
-          ItemId: toGuid(itemId),
+          ItemId: toGuid(id),
           Type: "Outro",
           StartTicks: Math.round(start * ticksPerSecond),
           EndTicks: Math.round(duration * ticksPerSecond),

@@ -1,5 +1,14 @@
 import { type Readable, writable } from "svelte/store";
 import type { ItemDetail } from "../browse.ts";
+import { artworkFolder, offlineArtwork } from "./artwork.ts";
+import {
+  copyInto,
+  fileNameFor,
+  folderName,
+  freeName,
+  readManifest,
+  writeManifest,
+} from "./folder.ts";
 
 export type DownloadState =
   | "queued"
@@ -19,14 +28,29 @@ export type DownloadRecord = {
   state: DownloadState;
   /** The server's ETag at the last response, or null for records written before it existed. */
   etag: string | null;
+  /** The Item's stored subtitle files saved next to the media, each under `name`. */
+  subtitles: DownloadSubtitle[];
+  /** The Item as its page showed it at download time, which offline pages draw from; null on older records. */
+  detail: ItemDetail | null;
+  /** The file's name in the linked folder on disk; null while it is in browser storage. */
+  fileName: string | null;
 };
-export type DownloadInput = Omit<DownloadRecord, "written" | "state" | "etag">;
+/** A stored subtitle file of the Item, as the item detail lists it. */
+export type ItemSubtitle = ItemDetail["subtitles"][number];
+export type DownloadSubtitle = Omit<ItemSubtitle, "url"> & { name: string };
+export type DownloadInput = Omit<
+  DownloadRecord,
+  "written" | "state" | "etag" | "subtitles" | "fileName"
+> & { subtitles?: readonly ItemSubtitle[] };
 export type DownloadsSnapshot = {
   ready: boolean;
   /** OPFS refused or threw: downloads are unusable here. */
   unavailable: boolean;
   records: DownloadRecord[];
+  /** Version ids whose file is being moved between browser storage and the folder. */
+  moving: string[];
   persisted: boolean | undefined;
+  /** Browser storage only: files in the linked folder use none of it. */
   storage: { usage: number; quota: number; downloads: number } | undefined;
 };
 export type DownloadsDeps = {
@@ -38,6 +62,8 @@ export type DownloadsDeps = {
   locks?: Pick<LockManager, "request">;
   /** Carries index-change, progress and control messages between tabs. */
   channel?: Pick<BroadcastChannel, "postMessage" | "addEventListener">;
+  /** The linked folder on disk, when one is linked and the browser grants access now. */
+  folder?: () => Promise<FileSystemDirectoryHandle | undefined>;
 };
 
 /** One Version's file in browser storage, written in place. */
@@ -57,6 +83,17 @@ export type Downloads = Readable<DownloadsSnapshot> & {
   pause(versionId: string): Promise<void>;
   resume(versionId: string): Promise<void>;
   remove(versionId: string): Promise<void>;
+  /** Moves a finished download's file into the linked folder or back into browser storage. */
+  move(versionId: string, to: "folder" | "browser"): Promise<void>;
+  /** Lists the downloads a newly linked or newly allowed folder already holds. */
+  adopt(): Promise<void>;
+  /** Drops the folder's downloads from the list after the folder is unlinked; the files stay on disk. */
+  release(): Promise<void>;
+  /**
+   * A download's file read in place, with no copy, wherever it is kept: the
+   * media by its Version id, a saved subtitle by its `name`.
+   */
+  file(name: string): Promise<File>;
 };
 
 const flushBytes = 8 * 1024 * 1024;
@@ -76,6 +113,29 @@ type ChannelMessage =
     }
   | { type: "pause" | "remove"; versionId: string };
 
+/** Reads stored records, skipping malformed entries and filling fields older records lack. */
+function parseRecords(parsed: unknown): DownloadRecord[] {
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(
+      (entry): entry is DownloadRecord =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as DownloadRecord).versionId === "string" &&
+        typeof (entry as DownloadRecord).itemId === "string",
+    )
+    .map((entry) => ({
+      ...entry,
+      etag: typeof entry.etag === "string" ? entry.etag : null,
+      subtitles: Array.isArray(entry.subtitles) ? entry.subtitles : [],
+      detail:
+        typeof entry.detail === "object" && entry.detail !== null
+          ? entry.detail
+          : null,
+      fileName: typeof entry.fileName === "string" ? entry.fileName : null,
+    }));
+}
+
 /**
  * One OPFS-backed download queue: each Version's file lands under `downloads/`
  * named by its id, and `downloads/index.json` holds the records shared by all
@@ -89,10 +149,12 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
     ready: false,
     unavailable: false,
     records: [],
+    moving: [],
     persisted: undefined,
     storage: undefined,
   });
   const records: DownloadRecord[] = [];
+  const moving = new Set<string>();
   let ready = false;
   let unavailable = false;
   let persisted: boolean | undefined;
@@ -119,12 +181,17 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       ready,
       unavailable,
       records: records.map((record) => ({ ...record })),
+      moving: [...moving],
       persisted,
       storage: estimated
         ? {
             usage,
             quota,
-            downloads: records.reduce((sum, record) => sum + record.written, 0),
+            downloads: records.reduce(
+              (sum, record) =>
+                record.fileName === null ? sum + record.written : sum,
+              0,
+            ),
           }
         : undefined,
     });
@@ -168,25 +235,13 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
   async function readIndex(): Promise<DownloadRecord[]> {
     try {
       const handle = await (await directory()).getFileHandle("index.json");
-      const parsed: unknown = JSON.parse(await (await handle.getFile()).text());
-      if (!Array.isArray(parsed)) return [];
-      return parsed
-        .filter(
-          (entry): entry is DownloadRecord =>
-            typeof entry === "object" &&
-            entry !== null &&
-            typeof (entry as DownloadRecord).versionId === "string" &&
-            typeof (entry as DownloadRecord).itemId === "string",
-        )
-        .map((entry) => ({
-          ...entry,
-          etag: typeof entry.etag === "string" ? entry.etag : null,
-        }));
+      return parseRecords(JSON.parse(await (await handle.getFile()).text()));
     } catch {
       return [];
     }
   }
 
+  /** Writes the index, and mirrors the folder's records into its manifest when the folder is at hand. */
   async function writeIndex(stored: DownloadRecord[]): Promise<void> {
     const handle = await (await directory()).getFileHandle("index.json", {
       create: true,
@@ -194,6 +249,16 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
     const writable = await handle.createWritable();
     await writable.write(JSON.stringify(stored));
     await writable.close();
+    try {
+      const folder = await deps.folder?.();
+      if (folder !== undefined)
+        await writeManifest(
+          folder,
+          stored.filter((record) => record.fileName !== null),
+        );
+    } catch {
+      // The index stays the truth; the manifest catches up on the next write.
+    }
   }
 
   const upsertRecord = (stored: DownloadRecord[], record: DownloadRecord) => {
@@ -220,21 +285,78 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
   }
 
   /**
-   * Applies `change` to the stored index under the lock, writes it back, then
-   * announces the change so other tabs resync.
+   * Applies `change` to the stored index under the lock, writes it back, runs
+   * `after` on the result while still holding the lock, then announces the
+   * change so other tabs resync.
    */
   function updateIndex(
     change: (stored: DownloadRecord[]) => DownloadRecord[],
+    after?: (next: DownloadRecord[]) => Promise<void>,
   ): Promise<void> {
     indexChain = indexChain.then(() =>
       locked(indexLock, async () => {
         const next = change(await readIndex());
         await writeIndex(next);
+        await after?.(next);
         sync(next);
         deps.channel?.postMessage({ type: "changed" } satisfies ChannelMessage);
       }).catch(() => {}),
     );
     return indexChain;
+  }
+
+  /**
+   * Saves the artwork a record's offline pages draw, skipping what an earlier
+   * attempt or a sibling Episode already saved. Missing artwork never fails
+   * a download: its pages fall back to the title's colour.
+   */
+  async function saveArtwork(
+    record: DownloadRecord,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (record.detail === null) return;
+    const folder = await artworkFolder(await directory(), true);
+    for (const { id, url } of offlineArtwork(record.detail)) {
+      if (signal.aborted) return;
+      try {
+        await folder.getFileHandle(id);
+        continue;
+      } catch {}
+      try {
+        const response = await deps.fetch(url, {
+          signal,
+          credentials: "same-origin",
+        });
+        if (!response.ok) continue;
+        const bytes = await response.arrayBuffer();
+        // A writable lands its bytes only on close, so a cut-off save leaves no file.
+        const writable = await (
+          await folder.getFileHandle(id, { create: true })
+        ).createWritable();
+        await writable.write(bytes);
+        await writable.close();
+      } catch {}
+    }
+  }
+
+  /** Deletes a removed record's artwork that no remaining record draws. */
+  async function dropArtwork(
+    removed: DownloadRecord,
+    remaining: DownloadRecord[],
+  ): Promise<void> {
+    if (removed.detail === null) return;
+    const kept = new Set(
+      remaining.flatMap((record) =>
+        record.detail === null
+          ? []
+          : offlineArtwork(record.detail).map((art) => art.id),
+      ),
+    );
+    try {
+      const folder = await artworkFolder(await directory());
+      for (const { id } of offlineArtwork(removed.detail))
+        if (!kept.has(id)) await folder.removeEntry(id).catch(() => {});
+    } catch {}
   }
 
   async function refreshEstimate() {
@@ -297,6 +419,12 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           return;
         }
         for (const record of await readIndex()) {
+          if (record.fileName !== null) {
+            // A move cut off after its index write can leave the old copy.
+            await dir.removeEntry(record.versionId).catch(() => {});
+            records.push({ ...record });
+            continue;
+          }
           try {
             record.written = (
               await (await dir.getFileHandle(record.versionId)).getFile()
@@ -304,8 +432,13 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           } catch {
             record.written = 0;
           }
+          // A page closed right after the last byte can leave the index a
+          // step behind: a whole file on disk is a finished download.
           if (record.state === "queued" || record.state === "downloading")
-            record.state = "paused";
+            record.state =
+              record.bytes > 0 && record.written === record.bytes
+                ? "complete"
+                : "paused";
           records.push({ ...record });
         }
         try {
@@ -314,8 +447,155 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
         await refreshEstimate();
         ready = true;
         notify();
+        await adoptFolder();
       })();
     return restorePromise;
+  }
+
+  /**
+   * Adds the downloads the linked folder's manifest lists and the index
+   * lacks, such as those from an earlier session, when their files are
+   * there whole.
+   */
+  async function adoptFolder(): Promise<void> {
+    const folder = await deps.folder?.().catch(() => undefined);
+    if (folder === undefined) return;
+    const found: DownloadRecord[] = [];
+    for (const entry of parseRecords(await readManifest(folder))) {
+      if (
+        entry.fileName === null ||
+        records.some((record) => record.versionId === entry.versionId)
+      )
+        continue;
+      try {
+        const file = await (
+          await folder.getFileHandle(entry.fileName)
+        ).getFile();
+        if (file.size !== entry.bytes) continue;
+      } catch {
+        continue;
+      }
+      found.push({ ...entry, written: entry.bytes, state: "complete" });
+    }
+    if (found.length === 0) return;
+    await updateIndex((stored) => [
+      ...stored,
+      ...found.filter(
+        (entry) =>
+          !stored.some((record) => record.versionId === entry.versionId),
+      ),
+    ]);
+  }
+
+  async function adopt(): Promise<void> {
+    await restore();
+    await adoptFolder();
+  }
+
+  async function release(): Promise<void> {
+    await restore();
+    await updateIndex((stored) =>
+      stored.filter((record) => record.fileName === null),
+    );
+  }
+
+  /** A download's file, the media or a saved subtitle, from the linked folder or browser storage. */
+  async function file(name: string): Promise<File> {
+    await restore();
+    const record = records.find(
+      (entry) =>
+        entry.versionId === name ||
+        entry.subtitles.some((track) => track.name === name),
+    );
+    const fileName = record?.fileName ?? null;
+    if (record === undefined || fileName === null)
+      return (await (await directory()).getFileHandle(name)).getFile();
+    const folder = await deps.folder?.();
+    if (folder === undefined)
+      throw new Error("The download folder needs access.");
+    return (
+      await folder.getFileHandle(folderName(record.versionId, fileName, name))
+    ).getFile();
+  }
+
+  /**
+   * Copies a finished download's file and saved subtitles to the other
+   * place, records the new place, then deletes the old copies, under its
+   * Version lock so no transfer or other move touches it meanwhile. A failed
+   * copy keeps the originals.
+   */
+  async function move(versionId: string, to: "folder" | "browser") {
+    await restore();
+    const record = records.find((entry) => entry.versionId === versionId);
+    if (
+      record === undefined ||
+      record.state !== "complete" ||
+      (record.fileName === null) === (to === "browser") ||
+      moving.has(versionId)
+    )
+      return;
+    const folder = await deps.folder?.();
+    if (folder === undefined)
+      throw new Error("The download folder needs access.");
+    const dir = await directory();
+    moving.add(versionId);
+    notify();
+    // The media and its saved subtitles move together.
+    const names = [versionId, ...record.subtitles.map((track) => track.name)];
+    try {
+      await locked(fileLock(versionId), async () => {
+        const fileName =
+          record.fileName ??
+          (await freeName(
+            folder,
+            fileNameFor(record),
+            names.slice(1).map((name) => name.slice(versionId.length)),
+          ));
+        const [source, target] =
+          to === "folder" ? [dir, folder] : [folder, dir];
+        const moves = names.map((name): [from: string, into: string] => {
+          const inFolder = folderName(versionId, fileName, name);
+          return to === "folder" ? [name, inFolder] : [inFolder, name];
+        });
+        const copied: string[] = [];
+        try {
+          for (const [from, into] of moves) {
+            await copyInto(
+              await (await source.getFileHandle(from)).getFile(),
+              target,
+              into,
+            );
+            copied.push(into);
+          }
+        } catch (error) {
+          // A failed copy keeps the originals and leaves no partial set.
+          for (const name of copied)
+            await target.removeEntry(name).catch(() => {});
+          throw error;
+        }
+        await setFileName(versionId, to === "folder" ? fileName : null);
+        for (const [from] of moves) await source.removeEntry(from);
+      });
+    } finally {
+      moving.delete(versionId);
+      await refreshEstimate();
+      notify();
+    }
+  }
+
+  async function setFileName(versionId: string, fileName: string | null) {
+    await updateIndex((stored) =>
+      stored.map((entry) =>
+        entry.versionId === versionId ? { ...entry, fileName } : entry,
+      ),
+    );
+    // updateIndex swallows a failed write, and the old copy may only go once
+    // the index points at the new one.
+    if (
+      records.find((entry) => entry.versionId === versionId)?.fileName !==
+      fileName
+    )
+      throw new Error("Couldn't record where the download moved.");
   }
 
   /** Queues a new record; the first download also asks the browser to keep it. */
@@ -329,14 +609,54 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
         persisted = false;
       }
     }
+    if (records.some((record) => record.versionId === input.versionId)) return;
+    const subtitles = await saveSubtitles(input);
     let added = false;
     await updateIndex((stored) => {
       if (stored.some((record) => record.versionId === input.versionId))
         return stored;
       added = true;
-      return [...stored, { ...input, written: 0, state: "queued", etag: null }];
+      return [
+        ...stored,
+        {
+          ...input,
+          subtitles,
+          written: 0,
+          state: "queued",
+          etag: null,
+          fileName: null,
+        },
+      ];
     });
     if (added) void pump();
+  }
+
+  /**
+   * Saves the Item's stored subtitle files next to the media as
+   * `<versionId>.<track name>`. A file that fails to save is left out of
+   * the record; the media downloads regardless.
+   */
+  async function saveSubtitles(
+    input: DownloadInput,
+  ): Promise<DownloadSubtitle[]> {
+    const saved: DownloadSubtitle[] = [];
+    for (const { url, ...track } of input.subtitles ?? []) {
+      const name = `${input.versionId}.${url.slice(url.lastIndexOf("/") + 1)}`;
+      try {
+        const response = await deps.fetch(url, { credentials: "same-origin" });
+        if (!response.ok) continue;
+        const handle = await (await directory()).getFileHandle(name, {
+          create: true,
+        });
+        const writable = await handle.createWritable();
+        await writable.write(await response.blob());
+        await writable.close();
+        saved.push({ ...track, name });
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    return saved;
   }
 
   function pump(): Promise<void> {
@@ -365,6 +685,10 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       if (!entry.skipped) postProgress(record);
       if (!entry.remove && !entry.skipped)
         await updateIndex((stored) => upsertRecord(stored, record));
+      // Downloads land in browser storage, where they resume in place, and
+      // a finished one goes on to the linked folder.
+      if (record.state === "complete" && !entry.remove && !entry.skipped)
+        await move(record.versionId, "folder").catch(() => {});
       void pump();
     })();
     return entry.done;
@@ -420,6 +744,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           credentials: "same-origin",
         });
       try {
+        await saveArtwork(record, entry.controller.signal);
         offset = await file.size();
         flushed = offset;
         record.written = offset;
@@ -620,20 +945,47 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
     }
     // The index may have changed while the transfer's `done` was awaited.
     const index = find();
-    if (index < 0) return;
-    records.splice(index, 1);
-    try {
-      await (await directory()).removeEntry(versionId);
-    } catch {}
+    if (index < 0 || moving.has(versionId)) return;
+    const fileName = records[index]?.fileName ?? null;
+    const place = fileName === null ? await directory() : await deps.folder?.();
+    if (place === undefined)
+      throw new Error("The download folder needs access.");
+    const [removed] = records.splice(index, 1);
+    for (const name of [
+      versionId,
+      ...(removed?.subtitles.map((track) => track.name) ?? []),
+    ]) {
+      try {
+        await place.removeEntry(
+          fileName === null ? name : folderName(versionId, fileName, name),
+        );
+      } catch {}
+    }
     notify();
-    await updateIndex((stored) =>
-      stored.filter((entry) => entry.versionId !== versionId),
+    // Under the index lock, so a sibling Episode starting in another tab
+    // either keeps the shared artwork or saves it again after.
+    await updateIndex(
+      (stored) => stored.filter((entry) => entry.versionId !== versionId),
+      async (remaining) => {
+        if (removed !== undefined) await dropArtwork(removed, remaining);
+      },
     );
     await refreshEstimate();
     notify();
   }
 
-  return { subscribe: store.subscribe, restore, start, pause, resume, remove };
+  return {
+    subscribe: store.subscribe,
+    restore,
+    start,
+    pause,
+    resume,
+    remove,
+    move,
+    adopt,
+    release,
+    file,
+  };
 }
 
 /** Whether this browser exposes the OPFS root downloads need. */
