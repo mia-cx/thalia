@@ -87,7 +87,7 @@ describe.skipIf(!databaseUrl || browser === undefined)("web downloads", () => {
           server = await startThalia("api", { databaseUrl: url, port: 0 });
           const base = `http://127.0.0.1:${server.apiServer?.port}`;
 
-          await signIn(page, base, token, `/movies/${itemId}`);
+          await signIn(page, base, token, `/web/movies/${itemId}`);
           await page.waitFor(byLabel("Download"), 30_000);
           // Slow only the media: a reload must not throttle the app shell or
           // the service worker's first cache fill behind this transfer.
@@ -137,9 +137,9 @@ describe.skipIf(!databaseUrl || browser === undefined)("web downloads", () => {
             "window.downloadReloaded === true && document.readyState === 'complete'",
           );
 
-          await page.goto(`${base}/downloads`);
+          await page.goto(`${base}/web/downloads`);
           await page.waitFor(
-            `location.pathname === '/downloads' && (${byLabel("Resume download")})`,
+            `location.pathname === '/web/downloads' && (${byLabel("Resume download")})`,
             30_000,
           );
           const restoredSize = await page.eval<number>(`(async () => {
