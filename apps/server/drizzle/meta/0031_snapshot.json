@@ -1,6 +1,6 @@
 {
-  "id": "645a1745-3808-48b1-af49-b88f4807d3e2",
-  "prevId": "90f166c5-5d99-40e7-b75b-89f81e7ea746",
+  "id": "c6cc273f-7d3a-41bc-bae5-5a4b8a3d6d3d",
+  "prevId": "645a1745-3808-48b1-af49-b88f4807d3e2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2894,6 +2894,12 @@
           "name": "item_id",
           "type": "uuid",
           "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
           "notNull": true
         },
         "session_id": {
@@ -3002,7 +3008,7 @@
           "tableTo": "items",
           "columnsFrom": ["item_id"],
           "columnsTo": ["id"],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
