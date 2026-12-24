@@ -116,7 +116,8 @@ export const ratings = pgTable(
 /**
  * Watch history: one row per viewing that passed its medium's threshold. A
  * viewing is a playback session and the sessions that continue it after a
- * switch. Kept indefinitely, so it has no key to the sessions it records.
+ * switch. Kept indefinitely, so it has no key to the sessions it records and
+ * outlives its Item under the title it stored.
  */
 export const plays = pgTable(
   "plays",
@@ -125,9 +126,12 @@ export const plays = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, owned),
-    itemId: uuid("item_id")
-      .notNull()
-      .references(() => items.id, owned),
+    itemId: uuid("item_id").references(() => items.id, {
+      onDelete: "set null",
+      onUpdate: "no action",
+    }),
+    /** The Item's full name, as `playTitle` writes it. */
+    title: text("title").notNull(),
     /** The viewing's first session. */
     sessionId: uuid("session_id").notNull().unique(),
     playMethod: playMethod("play_method").notNull(),

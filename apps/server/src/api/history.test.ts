@@ -7,6 +7,7 @@ import { login } from "../auth/sessions.ts";
 import type { Database } from "../db/client.ts";
 import { plays, sessionRegistry, versions } from "../db/schema/index.ts";
 import { databaseUrl, withDatabase } from "../db/testing.ts";
+import { deleteItemSubtree } from "../db/tree.ts";
 import { startThalia } from "../index.ts";
 import { createJellyfinHandler } from "../jellyfin/http.ts";
 import { toGuid } from "../jellyfin/request.ts";
@@ -300,7 +301,7 @@ describe.skipIf(!databaseUrl)("watch history", () => {
       }
 
       const own = await listHistory(db, s.viewer.id, {});
-      expect(own.items.map((play) => play.item.id)).toEqual([s.matrix.id]);
+      expect(own.items.map((play) => play.item?.id)).toEqual([s.matrix.id]);
       await expect(
         listHistory(db, s.viewer.id, { everyone: true }),
       ).rejects.toEqual(new AuthError("FORBIDDEN"));
@@ -310,6 +311,27 @@ describe.skipIf(!databaseUrl)("watch history", () => {
       const everyone = await listHistory(db, s.admin.id, { everyone: true });
       expect(everyone.items.map((play) => play.user.id).sort()).toEqual(
         [s.viewer.id, s.admin.id].sort(),
+      );
+    }));
+
+  test("a play outlives its deleted Item and still shows its name", () =>
+    withDatabase(async (db) => {
+      const s = await seedBrowse(db);
+      for (const itemId of [s.matrix.id, s.episodeOne.id]) {
+        const scope = await openSession(db, s.viewer.id, itemId);
+        await startPlayback(db, s.viewer.id, scope, 0);
+        await elapse(db, scope.sessionId, 300);
+        await stopPlayback(db, s.viewer.id, scope, { positionSeconds: 300 });
+      }
+      await deleteItemSubtree(db, s.matrix.id);
+      await deleteItemSubtree(db, s.show.id);
+
+      const history = await listHistory(db, s.viewer.id, {});
+      expect(history.items.map(({ title, item }) => ({ title, item }))).toEqual(
+        [
+          { title: "Severance · S1, E1 · Good News About Hell", item: null },
+          { title: "The Matrix (1999)", item: null },
+        ],
       );
     }));
 

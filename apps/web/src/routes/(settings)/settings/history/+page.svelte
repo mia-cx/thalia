@@ -1,7 +1,7 @@
 <script lang="ts">
 import HistoryIcon from "@lucide/svelte/icons/history";
 import { client } from "$lib/api.ts";
-import { cardLabel, formatDuration, itemHref } from "$lib/browse.ts";
+import { formatDuration, itemHref } from "$lib/browse.ts";
 import Artwork from "$lib/components/Artwork.svelte";
 import AdminPage from "$lib/components/admin/AdminPage.svelte";
 import EmptyState from "$lib/components/admin/EmptyState.svelte";
@@ -116,20 +116,21 @@ function caption(play: Play) {
     {#each groupByDay(plays) as day (day.heading)}
       <FormGroup title={day.heading}>
         {#each day.plays as play (play.id)}
-          {@const href = itemHref(play.item)}
+          {@const href = play.item && itemHref(play.item)}
           <ListRow
-            title={cardLabel(play.item)}
+            title={play.title}
             caption={caption(play)}
             href={href ?? undefined}
           >
             {#snippet leading()}
               <span class="block w-8 shrink-0">
                 <Artwork
-                  artworkId={play.item.show?.posterArtworkId ??
-                    play.item.posterArtworkId}
-                  title={cardLabel(play.item)}
+                  artworkId={play.item?.show?.posterArtworkId ??
+                    play.item?.posterArtworkId ??
+                    null}
+                  title={play.title}
                   sizes="2rem"
-                  kind={play.item.kind}
+                  kind={play.item?.kind}
                   fallbackTitle={false}
                 />
               </span>
