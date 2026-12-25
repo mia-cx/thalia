@@ -160,6 +160,7 @@ export function createProgressQueue(deps: ProgressQueueDeps) {
       return entry;
     },
     remember,
+    settle,
     /** Where the user left off in an Item, in seconds: 0 once watched, null when unknown. */
     resumeAt(userId: string, itemId: string): number | null {
       const position = readPositions()[`${userId}:${itemId}`];

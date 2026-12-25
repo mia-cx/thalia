@@ -54,7 +54,7 @@ const refreshRetryMs = 15_000;
 const closeWaitMs = 3_000;
 
 // The last report as a tab closes has to outlive the page.
-const lastWord = createThaliaClient({ keepalive: true });
+export const lastWord = createThaliaClient({ keepalive: true });
 
 /** The notice title when a Version can't play at all. */
 export const cannotPlay = "Cannot play this Version";

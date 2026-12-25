@@ -31,10 +31,11 @@ import {
 } from "$lib/downloads/index.ts";
 import { carryStreams } from "$lib/next-episode.ts";
 import { browserDecodes, offlinePlan } from "$lib/offline/playable.ts";
+import { downloadReports } from "$lib/offline/reports.ts";
 import { playDownload } from "$lib/offline/session.ts";
 import { offlineProgress, refreshPositions } from "$lib/offline-progress.ts";
 import { formatPosition, pickVersion } from "$lib/playback.ts";
-import { play, type StreamChoice } from "$lib/player.ts";
+import { lastWord, play, type StreamChoice } from "$lib/player.ts";
 import { playerPrefs } from "$lib/player-prefs.ts";
 import { createPlayer, type PlayerState } from "$lib/player-state.ts";
 import { resource } from "$lib/resource.svelte.ts";
@@ -311,7 +312,6 @@ $effect(() => {
             onNotice: request.onNotice,
             onTracks: request.onTracks,
           });
-        // Progress waits in the offline queue until the server takes it.
         const userId = page.data.me?.user.id;
         return playDownload({
           video: media,
@@ -326,18 +326,17 @@ $effect(() => {
           choice: request.streams,
           onNotice: request.onNotice,
           onTracks: request.onTracks,
-          onProgress:
+          reports:
             userId === undefined
               ? undefined
-              : (progress) => {
-                  offlineProgress.record({
-                    userId,
-                    itemId: download.itemId,
-                    versionId: download.versionId,
-                    ...progress,
-                  });
-                  if (!offline) void offlineProgress.flush(userId);
-                },
+              : downloadReports({
+                  userId,
+                  itemId: download.itemId,
+                  versionId: download.versionId,
+                  queue: offlineProgress,
+                  server: client.playback,
+                  lastWord: lastWord.playback,
+                }),
         });
       },
       prefs: playerPrefs,

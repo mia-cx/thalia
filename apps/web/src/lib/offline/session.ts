@@ -15,6 +15,7 @@ import {
 } from "../player.ts";
 import { attachProgressive } from "../progressive.ts";
 import { browserDecodes, offlinePlan } from "./playable.ts";
+import type { DownloadReports } from "./reports.ts";
 import type { SubtitleSource } from "./subtitles.ts";
 
 /** One offline playback attempt: a download's File on a video element. */
@@ -36,11 +37,8 @@ export type DownloadPlayback = {
   choice: StreamChoice;
   onNotice: (notice: PlayerNotice) => void;
   onTracks: (tracks: PlannedTracks) => void;
-  /** Takes the position while playing, on pause, at the end and on close; absent records nothing. */
-  onProgress?: (progress: {
-    positionSeconds: number;
-    completed: boolean;
-  }) => void;
+  /** Takes the position as playback begins, while it plays, on pause, at the end and on close; absent records nothing. */
+  reports?: DownloadReports;
 };
 
 type SubtitleOption = PlannedTracks["subtitleStreams"][number] & {
@@ -126,7 +124,7 @@ function bufferedAhead({ buffered, currentTime }: HTMLVideoElement): number {
  * to fragmented MP4 in the page and fed through Media Source Extensions, and
  * the chosen subtitles are drawn over it. A download that is still running
  * plays what is on disk and buffers where it runs out; one that stopped
- * starts again. Progress goes to `onProgress` on the online player's cadence.
+ * starts again. Progress goes to `reports` on the online player's cadence.
  * A download this browser can't play reports why instead.
  */
 export function playDownload(options: DownloadPlayback): {
@@ -148,9 +146,9 @@ export function playDownload(options: DownloadPlayback): {
       ? video.currentTime
       : Math.min(video.currentTime, options.durationSeconds);
 
-  const report = (completed = video.ended) => {
-    if (started)
-      options.onProgress?.({ positionSeconds: position(), completed });
+  const now = () => ({ positionSeconds: position(), completed: video.ended });
+  const report = () => {
+    if (started) options.reports?.progress(now());
   };
 
   const on = (type: keyof HTMLMediaElementEventMap, listener: () => void) =>
@@ -252,7 +250,9 @@ export function playDownload(options: DownloadPlayback): {
     on("error", () => onNotice(stalled));
     on("waiting", checkDry);
     on("playing", () => {
+      if (started) return;
       started = true;
+      options.reports?.start(now());
     });
     on("pause", () => {
       if (!video.ended) report();
@@ -288,18 +288,21 @@ export function playDownload(options: DownloadPlayback): {
   });
 
   return {
-    /** Records the last position, stops the remux and subtitles and releases the video element. `completed` marks it watched; safe to call twice. */
+    /** Reports the last position, stops the remux and subtitles and releases the video element. `completed` marks it watched; safe to call twice. */
     async close(close?: { completed?: boolean }) {
       if (closing) return;
-      report(close?.completed === true || video.ended);
+      const final = now();
+      if (close?.completed === true) final.completed = true;
       closing = true;
       clearInterval(heartbeat);
       events.abort();
       progressive?.close();
       video.removeAttribute("src");
       video.load();
+      const stopped = started ? options.reports?.stop(final) : undefined;
       await opened;
       for (const release of releases) release();
+      await stopped;
     },
   };
 }
