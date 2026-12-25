@@ -88,7 +88,9 @@ function feed<T extends { timestamp: number }>(
 
 /**
  * Readies software decoding of `track` and picks what to encode it as.
- * Without a native AAC encoder, Mediabunny's WebAssembly one stands in.
+ * Mediabunny's WebAssembly AAC encoder stands in where the browser has none,
+ * and for surround: Chromium on macOS never tells Apple's encoder the channel
+ * layout, so the center comes out as front right.
  */
 async function prepareConversion(track: InputAudioTrack): Promise<Conversion> {
   if (!(await track.canDecode())) {
@@ -100,11 +102,12 @@ async function prepareConversion(track: InputAudioTrack): Promise<Conversion> {
     if (!(await track.canDecode()))
       throw new Error("This browser can't decode the audio.");
   }
-  if (!(await canEncodeAudio("aac")))
+  const numberOfChannels = await track.getNumberOfChannels();
+  if (numberOfChannels > 2 || !(await canEncodeAudio("aac")))
     (await import("@mediabunny/aac-encoder")).registerAacEncoder();
   const conversion = await pickConversion(
     {
-      numberOfChannels: await track.getNumberOfChannels(),
+      numberOfChannels,
       sampleRate: await track.getSampleRate(),
     },
     browserDecodes,
