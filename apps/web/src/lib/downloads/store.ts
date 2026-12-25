@@ -25,6 +25,8 @@ export type DownloadRecord = {
   container: string | null;
   streams: DownloadStream[];
   written: number;
+  /** How many of the written bytes are durable, so other readers of the file see them. */
+  flushed: number;
   state: DownloadState;
   /** The server's ETag at the last response, or null for records written before it existed. */
   etag: string | null;
@@ -40,7 +42,7 @@ export type ItemSubtitle = ItemDetail["subtitles"][number];
 export type DownloadSubtitle = Omit<ItemSubtitle, "url"> & { name: string };
 export type DownloadInput = Omit<
   DownloadRecord,
-  "written" | "state" | "etag" | "subtitles" | "fileName"
+  "written" | "flushed" | "state" | "etag" | "subtitles" | "fileName"
 > & { subtitles?: readonly ItemSubtitle[] };
 export type DownloadsSnapshot = {
   ready: boolean;
@@ -82,6 +84,8 @@ export type Downloads = Readable<DownloadsSnapshot> & {
   start(input: DownloadInput): Promise<void>;
   pause(versionId: string): Promise<void>;
   resume(versionId: string): Promise<void>;
+  /** Downloads an unfinished Version now, ahead of the queue, for playback that waits on its bytes. */
+  prioritise(versionId: string): Promise<void>;
   remove(versionId: string): Promise<void>;
   /** Moves a finished download's file into the linked folder or back into browser storage. */
   move(versionId: string, to: "folder" | "browser"): Promise<void>;
@@ -108,6 +112,7 @@ type ChannelMessage =
       type: "progress";
       versionId: string;
       written: number;
+      flushed: number;
       bytes: number;
       state: DownloadState;
     }
@@ -126,6 +131,7 @@ function parseRecords(parsed: unknown): DownloadRecord[] {
     )
     .map((entry) => ({
       ...entry,
+      flushed: typeof entry.flushed === "number" ? entry.flushed : 0,
       etag: typeof entry.etag === "string" ? entry.etag : null,
       subtitles: Array.isArray(entry.subtitles) ? entry.subtitles : [],
       detail:
@@ -163,11 +169,14 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
   let quota = 0;
   let estimated = false;
   let pumping = false;
+  /** The Version the queue takes first. */
+  let first: string | undefined;
   let current:
     | {
         record: DownloadRecord;
         controller: AbortController;
-        pause: boolean;
+        /** The state an aborted transfer is left in; undefined when it broke off by itself. */
+        stopAs: "paused" | "queued" | undefined;
         remove: boolean;
         /** The Version lock was another tab's: this tab writes nothing. */
         skipped: boolean;
@@ -202,6 +211,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       type: "progress",
       versionId: record.versionId,
       written: record.written,
+      flushed: record.flushed,
       bytes: record.bytes,
       state: record.state,
     } satisfies ChannelMessage);
@@ -384,6 +394,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
         );
         if (record === undefined) return Promise.resolve();
         record.written = message.written;
+        record.flushed = message.flushed;
         record.bytes = message.bytes;
         record.state = message.state;
         notify();
@@ -432,6 +443,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           } catch {
             record.written = 0;
           }
+          record.flushed = record.written;
           // A page closed right after the last byte can leave the index a
           // step behind: a whole file on disk is a finished download.
           if (record.state === "queued" || record.state === "downloading")
@@ -475,7 +487,12 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       } catch {
         continue;
       }
-      found.push({ ...entry, written: entry.bytes, state: "complete" });
+      found.push({
+        ...entry,
+        written: entry.bytes,
+        flushed: entry.bytes,
+        state: "complete",
+      });
     }
     if (found.length === 0) return;
     await updateIndex((stored) => [
@@ -622,6 +639,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           ...input,
           subtitles,
           written: 0,
+          flushed: 0,
           state: "queued",
           etag: null,
           fileName: null,
@@ -661,13 +679,15 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
 
   function pump(): Promise<void> {
     if (pumping) return Promise.resolve();
-    const record = records.find((entry) => entry.state === "queued");
+    const queued = records.filter((entry) => entry.state === "queued");
+    const record =
+      queued.find((entry) => entry.versionId === first) ?? queued[0];
     if (record === undefined) return Promise.resolve();
     pumping = true;
-    const entry = {
+    const entry: NonNullable<typeof current> = {
       record,
       controller: new AbortController(),
-      pause: false,
+      stopAs: undefined,
       remove: false,
       skipped: false,
       done: Promise.resolve(),
@@ -713,14 +733,15 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       postProgress(record);
       const file = await deps.open(record.versionId);
       let offset = 0;
-      let flushed = 0;
       let flushError: unknown;
       let flushChain = Promise.resolve();
       const flush = () => {
         flushChain = flushChain.then(async () => {
           const written = offset;
           await file.flush();
-          flushed = written;
+          record.flushed = written;
+          notify();
+          postProgress(record);
         });
         return flushChain;
       };
@@ -746,7 +767,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
       try {
         await saveArtwork(record, entry.controller.signal);
         offset = await file.size();
-        flushed = offset;
+        record.flushed = offset;
         record.written = offset;
         const sentEtag = record.etag;
         let response = await ask(offset > 0 ? offset : null, sentEtag);
@@ -774,7 +795,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
         } else if (response.status === 200) {
           await file.truncate(0);
           offset = 0;
-          flushed = 0;
+          record.flushed = 0;
           record.written = 0;
           // The old prefix must be gone on disk before its validator changes.
           // A crash between the index write and the first data flush is safe.
@@ -818,7 +839,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
             notify();
             postProgress(record);
           }
-          if (offset - flushed >= flushBytes) await flush();
+          if (offset - record.flushed >= flushBytes) await flush();
         }
         if (flushError !== undefined) throw flushError;
         await flush();
@@ -834,10 +855,10 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
           await flush();
         } catch {}
         if (entry.remove) return;
-        record.state = entry.pause ? "paused" : "failed";
+        record.state = entry.stopAs ?? "failed";
         notify();
         postProgress(record);
-        if (error instanceof Error && !entry.pause && !entry.remove)
+        if (error instanceof Error && entry.stopAs === undefined)
           console.error(error);
       } finally {
         clearInterval(timer);
@@ -859,7 +880,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
   async function pause(versionId: string): Promise<void> {
     await restore();
     if (current?.record.versionId === versionId) {
-      current.pause = true;
+      current.stopAs = "paused";
       current.controller.abort();
       await current.done;
       return;
@@ -926,6 +947,20 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
     void pump();
   }
 
+  async function prioritise(versionId: string): Promise<void> {
+    await restore();
+    first = versionId;
+    await resume(versionId);
+    const waiting = records.some(
+      (entry) => entry.versionId === versionId && entry.state === "queued",
+    );
+    if (!waiting || current === undefined) return;
+    if (current.record.versionId === versionId) return;
+    // The running download goes back in the queue and picks up after this one.
+    current.stopAs = "queued";
+    current.controller.abort();
+  }
+
   /** Cancels an unfinished download or deletes a finished one, file and record. */
   async function remove(versionId: string): Promise<void> {
     await restore();
@@ -980,6 +1015,7 @@ export function createDownloads(deps: DownloadsDeps): Downloads {
     start,
     pause,
     resume,
+    prioritise,
     remove,
     move,
     adopt,

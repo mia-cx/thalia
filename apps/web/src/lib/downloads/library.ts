@@ -85,17 +85,15 @@ export function groupDownloads(records: readonly DownloadRecord[]): {
 }
 
 /**
- * The saved detail of a finished download of `itemId`, for its page to show
- * without the server. It lists only the downloaded Version, the one that
+ * The saved detail of a download of `itemId`, for its page to show without
+ * the server. It lists only the downloaded Version, the one that
  * plays offline.
  */
 export function downloadedDetail(
   records: readonly DownloadRecord[],
   itemId: string,
 ): ItemDetail | undefined {
-  const record = records.find(
-    (entry) => entry.state === "complete" && entry.detail?.id === itemId,
-  );
+  const record = records.find((entry) => entry.detail?.id === itemId);
   if (record?.detail === null || record?.detail === undefined) return undefined;
   const { detail, versionId } = record;
   return {

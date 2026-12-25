@@ -1,10 +1,12 @@
 /**
  * Reads subtitle tracks out of a Matroska file in place. Mediabunny, which
  * remuxes the audio and video, skips subtitle tracks, and no maintained
- * library reads Matroska subtitles from a Blob with random access, so this
- * walks just enough EBML: the track list, the cue index, font attachments,
- * and the clusters near the playhead.
+ * library reads Matroska subtitles with random access, so this walks just
+ * enough EBML: the track list, the cue index, font attachments, and the
+ * clusters near the playhead.
  */
+
+import type { ReadBytes } from "../downloads/growing.ts";
 
 /** One subtitle track, in the order the file lists its tracks. */
 export type SubtitleTrack = {
@@ -28,7 +30,8 @@ export type MatroskaSubtitles = {
   fonts(): Promise<Uint8Array[]>;
   /**
    * The subtitle blocks in the clusters from the one holding `from` up to
-   * `to`. Each cluster is read once; a later call returns only new blocks.
+   * `to`. Each cluster is read once; a later call returns only new blocks,
+   * and picks up at a cluster that was still downloading.
    */
   read(from: number, to: number): Promise<SubtitleBlock[]>;
 };
@@ -76,6 +79,8 @@ const zlib = 0;
 const headerStripping = 3;
 // An element header is at most a 4-byte id and an 8-byte size.
 const headerBytes = 12;
+// Enough of a cluster to hold its timestamp, which only a checksum may precede.
+const clusterHeadBytes = 16;
 
 type Element = { id: number; start: number; size: number; end: number };
 
@@ -120,22 +125,18 @@ const uint = (bytes: Uint8Array, element: Element) => {
 const text = (bytes: Uint8Array, element: Element) =>
   new TextDecoder().decode(bytes.subarray(element.start, element.end));
 
-async function slice(file: Blob, start: number, end: number) {
-  return new Uint8Array(await file.slice(start, end).arrayBuffer());
-}
-
-/** Reads the header of the element at `at` in the file; an unknown size runs to the end of the file. */
+/** Reads the header of the element at `at` in the file; null past the file's end. */
 async function header(
-  file: Blob,
+  readBytes: ReadBytes,
   at: number,
 ): Promise<(Element & { unknown: boolean }) | null> {
-  const bytes = await slice(file, at, at + headerBytes);
+  const bytes = await readBytes(at, at + headerBytes);
   const id = varInt(bytes, 0, true);
   if (id === null) return null;
   const size = varInt(bytes, id.length, false);
   if (size === null) return null;
   const start = at + id.length + size.length;
-  const end = size.unknown ? file.size : start + size.value;
+  const end = size.unknown ? Number.POSITIVE_INFINITY : start + size.value;
   return { id: id.value, start, size: end - start, end, unknown: size.unknown };
 }
 
@@ -191,22 +192,21 @@ function trackEntry(bytes: Uint8Array, entry: Element): TrackEntry {
   return track;
 }
 
-/** Opens the subtitle tracks of a Matroska file; null for any other file. */
-export async function openMatroskaSubtitles(
-  file: Blob,
-): Promise<MatroskaSubtitles | null> {
-  const ebml = await header(file, 0);
+/**
+ * Finds the level-one elements up to the first cluster, plus what the seek
+ * head points past it (cues usually sit at the end); null for a file that
+ * isn't Matroska.
+ */
+async function openSegment(readBytes: ReadBytes) {
+  const ebml = await header(readBytes, 0);
   if (ebml?.id !== ids.ebml) return null;
-  const segment = await header(file, ebml.end);
+  const segment = await header(readBytes, ebml.end);
   if (segment?.id !== ids.segment) return null;
   const base = segment.start;
-
-  // Level-one elements up to the first cluster, plus what the seek head
-  // points past it (cues usually sit at the end).
   const level1 = new Map<number, number>();
   let firstCluster: number | null = null;
   for (let at = base; at < segment.end; ) {
-    const element = await header(file, at);
+    const element = await header(readBytes, at);
     if (element === null) break;
     if (element.id === ids.cluster) {
       firstCluster = at;
@@ -214,7 +214,7 @@ export async function openMatroskaSubtitles(
     }
     if (!level1.has(element.id)) level1.set(element.id, at);
     if (element.id === ids.seekHead) {
-      const bytes = await slice(file, element.start, element.end);
+      const bytes = await readBytes(element.start, element.end);
       for (const seek of children(bytes)) {
         if (seek.id !== ids.seek) continue;
         let id = 0;
@@ -228,13 +228,40 @@ export async function openMatroskaSubtitles(
     }
     at = element.end;
   }
+  return { base, end: segment.end, level1, firstCluster };
+}
+
+/**
+ * Where a Matroska file's clusters end and what follows them starts, such as
+ * the cue index; null when nothing follows them or the file isn't Matroska.
+ */
+export async function clustersEnd(
+  readBytes: ReadBytes,
+): Promise<number | null> {
+  const segment = await openSegment(readBytes);
+  if (segment === null || segment.firstCluster === null) return null;
+  const { firstCluster } = segment;
+  const after = [...segment.level1]
+    .filter(([id, at]) => id !== ids.cluster && at > firstCluster)
+    .map(([, at]) => at);
+  return after.length === 0 ? null : Math.min(...after);
+}
+
+/** Opens the subtitle tracks of a Matroska file; null for any other file. */
+export async function openMatroskaSubtitles(
+  readBytes: ReadBytes,
+): Promise<MatroskaSubtitles | null> {
+  const segment = await openSegment(readBytes);
+  if (segment === null) return null;
+  const { base, end: segmentEnd, level1 } = segment;
 
   const read = async (id: number) => {
     const at = level1.get(id);
     if (at === undefined) return null;
-    const element = await header(file, at);
+    const element = await header(readBytes, at);
     if (element?.id !== id) return null;
-    return slice(file, element.start, element.end);
+    const bytes = await readBytes(element.start, element.end);
+    return bytes.length < element.size ? null : bytes;
   };
 
   let scale = 1_000_000;
@@ -254,8 +281,7 @@ export async function openMatroskaSubtitles(
           .filter((track) => track.type === subtitleType);
   const byNumber = new Map(entries.map((track) => [track.number, track]));
 
-  // Cluster positions by time, from the cues; without cues, every cluster's
-  // header is walked once.
+  // Cluster positions by time, from the cues.
   const clusters = new Map<number, number>();
   const cueBytes = await read(ids.cues);
   if (cueBytes !== null)
@@ -272,27 +298,45 @@ export async function openMatroskaSubtitles(
           }
       }
     }
-  if (clusters.size === 0 && firstCluster !== null)
-    for (let at = firstCluster; at < segment.end; ) {
-      const element = await header(file, at);
-      if (element === null) break;
-      if (element.id === ids.cluster) {
-        const head = await slice(file, element.start, element.start + 16);
-        const [first] = children(head);
-        if (first?.id === ids.timestamp) clusters.set(at, uint(head, first));
-      }
-      at = element.end;
-    }
   const index = [...clusters]
     .map(([at, time]) => ({ at, time: seconds(time) }))
     .sort((a, b) => a.time - b.time);
   const done = new Set<number>();
 
-  async function readCluster(at: number): Promise<SubtitleBlock[]> {
-    const element = await header(file, at);
+  // Without cues, cluster headers are walked as far as reads ask, from here.
+  let unwalked = index.length === 0 ? segment.firstCluster : null;
+  async function walk(to: number) {
+    while (
+      unwalked !== null &&
+      unwalked < segmentEnd &&
+      (index.at(-1)?.time ?? 0) < to
+    ) {
+      const element = await header(readBytes, unwalked);
+      if (element === null) return;
+      if (element.id === ids.cluster) {
+        const head = await readBytes(
+          element.start,
+          element.start + clusterHeadBytes,
+        );
+        if (head.length < clusterHeadBytes) return;
+        const time = [...children(head)].find(
+          (child) => child.id === ids.timestamp,
+        );
+        if (time !== undefined)
+          index.push({ at: unwalked, time: seconds(uint(head, time)) });
+      }
+      unwalked = element.end;
+    }
+  }
+
+  /** The cluster's subtitle blocks; null while it is still downloading. */
+  async function readCluster(at: number): Promise<SubtitleBlock[] | null> {
+    const element = await header(readBytes, at);
+    if (element === null) return null;
     // A cluster of unknown size would mean reading the rest of the file.
-    if (element?.id !== ids.cluster || element.unknown) return [];
-    const bytes = await slice(file, element.start, element.end);
+    if (element.id !== ids.cluster || element.unknown) return [];
+    const bytes = await readBytes(element.start, element.end);
+    if (bytes.length < element.size) return null;
     const blocks: SubtitleBlock[] = [];
     let time = 0;
     const block = async (
@@ -363,6 +407,7 @@ export async function openMatroskaSubtitles(
     },
     async read(from, to) {
       if (entries.length === 0) return [];
+      await walk(to);
       const first = Math.max(
         0,
         index.findLastIndex((cluster) => cluster.time <= from),
@@ -371,8 +416,10 @@ export async function openMatroskaSubtitles(
       for (const cluster of index.slice(first)) {
         if (cluster.time >= to) break;
         if (done.has(cluster.at)) continue;
+        const found = await readCluster(cluster.at);
+        if (found === null) break;
         done.add(cluster.at);
-        blocks.push(...(await readCluster(cluster.at)));
+        blocks.push(...found);
       }
       return blocks;
     },

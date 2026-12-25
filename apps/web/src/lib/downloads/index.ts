@@ -94,7 +94,7 @@ function downloads_(): Downloads {
   return instance;
 }
 
-/** The saved detail of this browser's finished download of `itemId`, for its page to open offline. */
+/** The saved detail of this browser's download of `itemId`, for its page to open offline. */
 export async function offlineDetail(
   itemId: string,
 ): Promise<ItemDetail | undefined> {
@@ -110,6 +110,7 @@ export const downloads: Downloads = {
   start: (input: DownloadInput) => downloads_().start(input),
   pause: (versionId) => downloads_().pause(versionId),
   resume: (versionId) => downloads_().resume(versionId),
+  prioritise: (versionId) => downloads_().prioritise(versionId),
   remove: (versionId) => downloads_().remove(versionId),
   move: (versionId, to) => downloads_().move(versionId, to),
   adopt: () => downloads_().adopt(),
