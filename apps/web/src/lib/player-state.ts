@@ -34,6 +34,8 @@ export type SessionRequest = {
   /** Seconds; null resumes where the viewer left off. */
   startAt: number | null;
   streams: StreamChoice;
+  /** The Streams are only preferred: a Version that can't play them plays its defaults. */
+  preferred: boolean;
   /** The quality menu's choice sent to the plan. */
   quality: string;
   /** Load without starting playback, so a paused viewer stays paused across a switch. */
@@ -104,8 +106,14 @@ export function createPlayer(options: {
   upNext?: { autoplay: boolean } | null;
   /** Runs once when the player moves on; the session close as completed has already started. */
   onNext?: () => void;
-  /** The Streams the first session plays; the server picks what is absent. */
-  streams?: StreamChoice;
+  /** The Streams a Version starts on; the server picks what is absent. */
+  streamsFor?: (versionId: string) => StreamChoice;
+  /** The viewer picked an audio or subtitle Stream in this language. */
+  onLanguage?: (picked: {
+    audioLanguage?: string;
+    /** `"off"` when they turned subtitles off; null when the Stream says nothing about later Items. */
+    subtitleLanguage?: string | null;
+  }) => void;
   /** Remembers quality, speed and boost on the device. */
   prefs?: PrefsStore;
   /** Applies a volume boost as a gain level over unity; 1 is Off. */
@@ -162,7 +170,11 @@ export function createPlayer(options: {
   store.subscribe((next) => (current = next));
 
   const holds = new Set<Hold>();
-  let streams: StreamChoice = options.streams ?? {};
+  const streamsFor = (versionId: string) =>
+    options.streamsFor?.(versionId) ?? {};
+  let streams = streamsFor(current.versionId);
+  /** `streams` come from `streamsFor`, not from a pick on this Version. */
+  let preferred = true;
   /** The subtitle Stream index C toggles back on. */
   let subtitlesOff: number | null = null;
   let session: Session | undefined;
@@ -362,6 +374,7 @@ export function createPlayer(options: {
       versionId,
       startAt,
       streams: nextStreams,
+      preferred,
       quality,
       paused,
       onNotice: (notice) => {
@@ -378,6 +391,18 @@ export function createPlayer(options: {
       onTracks: (tracks) => {
         if (mine !== generation) return;
         creditsStart = tracks.creditsStartSeconds;
+        // A preferred Stream that gave way mustn't come back with a later pick.
+        const { audioStreamIndex: audio, subtitleStreamIndex: subtitle } =
+          streams;
+        if (preferred)
+          streams = {
+            ...(audio !== undefined &&
+              audio === tracks.audioStreamIndex && { audioStreamIndex: audio }),
+            ...(subtitle !== undefined &&
+              subtitle === tracks.subtitleStreamIndex && {
+                subtitleStreamIndex: subtitle,
+              }),
+          };
         patch({ tracks, switching: false });
         evaluateUpNext();
       },
@@ -599,12 +624,27 @@ export function createPlayer(options: {
     /** Plays the audio Stream at `index`, restarting the session in place. */
     async chooseAudio(index: number) {
       activity();
+      const audioLanguage = current.tracks?.audioStreams.find(
+        (stream) => stream.index === index,
+      )?.language;
+      if (audioLanguage) options.onLanguage?.({ audioLanguage });
+      preferred = false;
       streams = { ...streams, audioStreamIndex: index };
       await restart(current.versionId, streams);
     },
     /** Plays the subtitle Stream at `index`, or none when null. */
     async chooseSubtitles(index: number | null) {
       activity();
+      const picked = current.tracks?.subtitleStreams.find(
+        (stream) => stream.index === index,
+      );
+      // A forced pick doesn't ask for full subtitles in its language.
+      if (index === null) options.onLanguage?.({ subtitleLanguage: "off" });
+      else if (picked !== undefined)
+        options.onLanguage?.({
+          subtitleLanguage: picked.forced ? null : picked.language,
+        });
+      preferred = false;
       streams = { ...streams, subtitleStreamIndex: index };
       await restart(current.versionId, streams);
     },
@@ -622,11 +662,12 @@ export function createPlayer(options: {
         subtitlesOff ?? tracks.subtitleStreams[0]?.index ?? null,
       );
     },
-    /** Switches Versions at the same position; streams reset per File. */
+    /** Switches Versions at the same position; each Version starts on its own Streams. */
     async chooseVersion(id: string) {
       activity();
       if (id === current.versionId || current.switching) return;
-      streams = {};
+      streams = streamsFor(id);
+      preferred = true;
       subtitlesOff = null;
       await restart(id, streams);
     },
@@ -660,7 +701,8 @@ export function createPlayer(options: {
       patch({ quality: choice });
       if (switchingVersion) {
         // A different Version brings different Streams; the old ones are invalid.
-        streams = {};
+        streams = streamsFor(versionId);
+        preferred = true;
         subtitlesOff = null;
       }
       await restart(versionId ?? current.versionId, streams);

@@ -21,6 +21,8 @@ export type PlaybackOptions = {
   paused?: boolean;
   /** The audio and subtitle Streams to play; the server picks what is absent. */
   streams: StreamChoice;
+  /** The Streams are only preferred: a Version that can't play them plays its defaults. */
+  preferred: boolean;
   /** The quality menu's choice: `"auto"`, `"original"` or a rung name. */
   quality: string;
   onNotice: (notice: PlayerNotice) => void;
@@ -117,6 +119,28 @@ export function capHlsLevels(
   if (top < 0) return false;
   hls.autoLevelCapping = top;
   return true;
+}
+
+/** Plans the asked Streams. Preferred ones that can't play give way, the subtitles first, so the Version still plays. */
+export function planStreams<Plan>(
+  streams: StreamChoice,
+  preferred: boolean,
+  plan: (choice: StreamChoice) => Promise<Plan>,
+): Promise<Plan> {
+  const { subtitleStreamIndex: _subtitle, ...audioOnly } = streams;
+  const { audioStreamIndex: _audio, ...subtitleOnly } = streams;
+  const fallbacks =
+    preferred && Object.keys(streams).length > 0
+      ? [audioOnly, subtitleOnly, {}]
+      : [];
+  let planning = plan(streams);
+  for (const choice of fallbacks)
+    planning = planning.catch((error: unknown) => {
+      const { code } = readFailure(error);
+      if (code === "CONFLICT" || code === "BAD_REQUEST") return plan(choice);
+      throw error;
+    });
+  return planning;
 }
 
 /**
@@ -314,13 +338,18 @@ export function play(options: PlaybackOptions) {
       at =
         options.startAt ??
         (await client.playback.resume({ itemId, versionId })).positionSeconds;
-      planned = await client.playback.plan({
-        itemId,
-        versionId,
-        profile: browserProfile(),
-        quality: options.quality,
-        ...options.streams,
-      });
+      planned = await planStreams(
+        options.streams,
+        options.preferred,
+        (streams) =>
+          client.playback.plan({
+            itemId,
+            versionId,
+            profile: browserProfile(),
+            quality: options.quality,
+            ...streams,
+          }),
+      );
     } catch (error) {
       // The server is indexing the Version for streaming; keep the spinner up
       // and retry until it gives up or the index lands.

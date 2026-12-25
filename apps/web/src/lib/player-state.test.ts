@@ -370,6 +370,72 @@ describe("player state", () => {
     expect(requests[1]?.streams).toEqual({});
   });
 
+  test("picks report their language; a Version switch starts on its own Streams", async () => {
+    const picked: object[] = [];
+    const { requests, player, tracks } = setup({
+      streamsFor: (versionId) => ({
+        audioStreamIndex: versionId === "v1" ? 0 : 4,
+      }),
+      onLanguage: (language) => picked.push(language),
+    });
+    expect(requests[0]?.streams).toEqual({ audioStreamIndex: 0 });
+    requests[0]?.onTracks(tracks());
+
+    await player.chooseAudio(1);
+    requests[1]?.onTracks(tracks());
+    await player.chooseSubtitles(3);
+    requests[2]?.onTracks(tracks());
+    await player.chooseSubtitles(null);
+    requests[3]?.onTracks(
+      tracks({
+        subtitleStreams: [
+          {
+            index: 5,
+            title: null,
+            codec: "srt",
+            language: null,
+            forced: false,
+          },
+        ],
+      }),
+    );
+    // An untagged Stream takes back an earlier "off".
+    await player.chooseSubtitles(5);
+    requests[4]?.onTracks(tracks());
+    expect(picked).toEqual([
+      { audioLanguage: "jpn" },
+      { subtitleLanguage: "fra" },
+      { subtitleLanguage: "off" },
+      { subtitleLanguage: null },
+    ]);
+
+    await player.chooseVersion("v2");
+    expect(requests[5]?.streams).toEqual({ audioStreamIndex: 4 });
+    // Only what the player chose by itself may give way to the defaults.
+    expect(requests.map((request) => request.preferred)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  test("a preferred Stream that was refused stays out of later picks; one that plays stays in", async () => {
+    const { requests, player, tracks } = setup({
+      streamsFor: () => ({ audioStreamIndex: 1, subtitleStreamIndex: null }),
+    });
+    requests[0]?.onTracks(
+      tracks({ audioStreamIndex: 0, subtitleStreamIndex: null }),
+    );
+    await player.retry();
+    expect(requests[1]?.streams).toEqual({ subtitleStreamIndex: null });
+    requests[1]?.onTracks(tracks());
+    await player.chooseSubtitles(3);
+    expect(requests[2]?.streams).toEqual({ subtitleStreamIndex: 3 });
+  });
+
   test("a notice shows and holds the controls; retry reopens and clears it", async () => {
     const { media, requests, player, state, play } = setup();
     play();
@@ -1095,15 +1161,5 @@ describe("next episode card", () => {
     }
     tickSecond();
     expect(calls()).toBe(1);
-  });
-
-  test("the initial streams option reaches the first session request", () => {
-    const { requests } = setup({
-      streams: { audioStreamIndex: 1, subtitleStreamIndex: 3 },
-    });
-    expect(requests[0]?.streams).toEqual({
-      audioStreamIndex: 1,
-      subtitleStreamIndex: 3,
-    });
   });
 });

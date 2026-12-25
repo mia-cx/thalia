@@ -29,7 +29,11 @@ import {
   downloads,
   downloadsSupported,
 } from "$lib/downloads/index.ts";
-import { carryStreams } from "$lib/next-episode.ts";
+import {
+  type Languages,
+  matchStreams,
+  playingLanguages,
+} from "$lib/languages.ts";
 import { browserDecodes, offlinePlan } from "$lib/offline/playable.ts";
 import { downloadReports } from "$lib/offline/reports.ts";
 import { playDownload } from "$lib/offline/session.ts";
@@ -73,6 +77,8 @@ type Loaded = {
   progressVersionId: string | null;
   next: Awaited<ReturnType<typeof client.playback.next>>;
   autoplay: boolean;
+  /** The languages the account remembers; none offline. */
+  languages: Languages;
   /** The download that plays in place of a server stream of its Version. */
   download?: DownloadRecord;
   /** Where the viewer left off in the download's Item, in seconds; null when unknown. */
@@ -148,6 +154,10 @@ async function loadOnline(): Promise<Loaded> {
     progressVersionId: progress?.versionId ?? null,
     next,
     autoplay,
+    languages: {
+      audioLanguage: account?.audioLanguage ?? null,
+      subtitleLanguage: account?.subtitleLanguage ?? null,
+    },
     download,
     resumeAt: download === undefined ? null : await resumeAt(detail.id),
   };
@@ -188,6 +198,7 @@ async function loadDownload(): Promise<Loaded> {
     progressVersionId: null,
     next: null,
     autoplay: false,
+    languages: { audioLanguage: null, subtitleLanguage: null },
     download: record,
     resumeAt: record === undefined ? null : await resumeAt(id),
   };
@@ -276,8 +287,10 @@ $effect(() => {
   // Episodes; createMediaElementSource throws on a second call.
   boost ??= createBoost(media);
   const amplify = boost.amplify;
-  // The previous Episode's playing Streams carry their languages across.
-  const carried = carryStreams(carriedTracks, initial.streams);
+  // The remembered languages come first; the previous Episode's playing ones
+  // cover what they don't match.
+  let remembered: Languages = itemData.languages;
+  const carried = playingLanguages(carriedTracks);
   carriedTracks = undefined;
   player = untrack(() =>
     createPlayer({
@@ -296,7 +309,21 @@ $effect(() => {
             noScroll: true,
           });
       },
-      streams: carried,
+      streamsFor: (versionId) => {
+        const streams =
+          detailNow.versions.find((version) => version.id === versionId)
+            ?.streams ?? [];
+        return {
+          ...matchStreams(carried, streams),
+          ...matchStreams(remembered, streams),
+        };
+      },
+      onLanguage: (picked) => {
+        remembered = { ...remembered, ...picked };
+        client.account.update(picked).catch(() => {
+          // The pick still plays; the next one is saved again.
+        });
+      },
       open: (request) => {
         const durationSeconds =
           detailNow.versions.find((version) => version.id === request.versionId)
@@ -310,6 +337,7 @@ $effect(() => {
             durationSeconds,
             startAt: request.startAt,
             streams: request.streams,
+            preferred: request.preferred,
             quality: request.quality,
             paused: request.paused,
             onNotice: request.onNotice,
@@ -327,6 +355,7 @@ $effect(() => {
             Math.min(itemData.resumeAt ?? 0, durationSeconds ?? Infinity),
           paused: request.paused,
           choice: request.streams,
+          preferred: request.preferred,
           onNotice: request.onNotice,
           onTracks: request.onTracks,
           reports:

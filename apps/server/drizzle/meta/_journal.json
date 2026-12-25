@@ -225,6 +225,13 @@
       "when": 1798155401613,
       "tag": "0031_jellyfin_items",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798173653804,
+      "tag": "0032_preferred_language",
+      "breakpoints": true
     }
   ]
 }

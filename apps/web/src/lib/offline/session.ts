@@ -35,6 +35,8 @@ export type DownloadPlayback = {
   /** Starts loaded but paused, so a paused viewer stays paused across a switch. */
   paused?: boolean;
   choice: StreamChoice;
+  /** The choice is only preferred: a Stream that can't play gives way to the default. */
+  preferred: boolean;
   onNotice: (notice: PlayerNotice) => void;
   onTracks: (tracks: PlannedTracks) => void;
   /** Takes the position as playback begins, while it plays, on pause, at the end and on close; absent records nothing. */
@@ -178,13 +180,16 @@ export function playDownload(options: DownloadPlayback): {
   }
 
   const subtitles = subtitleOptions(options);
+  const { subtitleStreamIndex } = options.choice;
+  const chosenSubtitle = subtitles.find(
+    (option) => option.index === subtitleStreamIndex,
+  );
   // Unless the viewer chose, a forced track shows and others wait to be asked.
   const shownSubtitle =
-    options.choice.subtitleStreamIndex === undefined
-      ? subtitles.find((option) => option.forced)
-      : subtitles.find(
-          (option) => option.index === options.choice.subtitleStreamIndex,
-        );
+    subtitleStreamIndex === undefined ||
+    (options.preferred && subtitleStreamIndex !== null)
+      ? (chosenSubtitle ?? subtitles.find((option) => option.forced))
+      : chosenSubtitle;
 
   async function showSubtitle(media: ReadBytes) {
     if (shownSubtitle === undefined) return;
@@ -202,11 +207,13 @@ export function playDownload(options: DownloadPlayback): {
   }
 
   async function open() {
-    const plan = offlinePlan(
+    let plan = offlinePlan(
       streams,
       browserDecodes,
       options.choice.audioStreamIndex,
     );
+    if (options.preferred && "reason" in plan)
+      plan = offlinePlan(streams, browserDecodes);
     const asked = options.choice.audioStreamIndex ?? null;
     options.onTracks({
       audioStreams: streams

@@ -115,6 +115,10 @@ export const userSettings = pgTable(
     autoplayNextEpisode: boolean("autoplay_next_episode")
       .notNull()
       .default(true),
+    /** The language of the audio Stream the user last picked; null before any pick. */
+    audioLanguage: text("audio_language"),
+    /** The same for subtitles; `off` when the user last turned them off. */
+    subtitleLanguage: text("subtitle_language"),
   },
   (table) => [
     check("user_settings_bitrate_check", sql`${table.bitrateCapBps} > 0`),
