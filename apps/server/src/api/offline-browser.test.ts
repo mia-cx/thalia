@@ -49,6 +49,16 @@ const fixture = (
 const cueSeconds = 200;
 const toneSeconds = 200;
 
+// One tone per 5.1 channel, so each ear's spectrum shows which channels reach it.
+const speakers = {
+  frontLeft: 400,
+  frontRight: 600,
+  center: 900,
+  lfe: 60,
+  surroundLeft: 1500,
+  surroundRight: 2200,
+};
+
 const fixtures = {
   mkv: fixture("long.mkv", { durationSeconds: longSeconds }),
   mp4: fixture("short.mp4", { durationSeconds: 4 }),
@@ -66,6 +76,12 @@ const fixtures = {
     audioCodec: "dts",
     audioChannels: 6,
     toneFrom: 0,
+  }),
+  surround: fixture("surround.mkv", {
+    durationSeconds: 20,
+    audioCodec: "ac3",
+    audioChannels: 6,
+    channelTones: Object.values(speakers),
   }),
   truehd: fixture("truehd.mkv", { durationSeconds: 4, audioCodec: "truehd" }),
   // Black frames, so drawn subtitles are the only bright pixels. The SubRip
@@ -134,6 +150,35 @@ async function listen(page: Page) {
       else setTimeout(sample, 5);
     };
     sample();
+  })()`);
+}
+
+/** How loud each speaker's tone is in each ear of the playing video's stereo downmix, in dB. */
+async function ears(page: Page) {
+  return page.eval<
+    Record<keyof typeof speakers, [number, number]>
+  >(`(async () => {
+    const context = new AudioContext();
+    await context.resume();
+    const stereo = new GainNode(context, { channelCount: 2, channelCountMode: "explicit" });
+    context.createMediaElementSource(${video}).connect(stereo);
+    const splitter = context.createChannelSplitter(2);
+    stereo.connect(splitter);
+    const analysers = [0, 1].map((ear) => {
+      const analyser = new AnalyserNode(context, { fftSize: 8192 });
+      splitter.connect(analyser, ear);
+      return analyser;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const spectra = analysers.map((analyser) => {
+      const bins = new Float32Array(analyser.frequencyBinCount);
+      analyser.getFloatFrequencyData(bins);
+      return bins;
+    });
+    return Object.fromEntries(Object.entries(${JSON.stringify(speakers)}).map(([name, hz]) => {
+      const bin = Math.round((hz * 8192) / context.sampleRate);
+      return [name, spectra.map((bins) => Math.max(...bins.slice(bin - 1, bin + 2)))];
+    }));
   })()`);
 }
 
@@ -406,6 +451,25 @@ describe.skipIf(browser === undefined)("offline playback", () => {
     await listen(page);
     await page.waitFor("window.heardAt !== null", 30_000);
     expect(await page.eval<string>(noticeText)).toBe("");
+  }, 60_000);
+
+  test("a converted 5.1 track keeps every speaker in its own ear", async () => {
+    // Chromium on macOS encodes 5.1 AAC itself, with the channels in the wrong
+    // order. Claiming that encoder here shows the player doesn't use it.
+    await page.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (location.href.includes("${fixtures.surround.versionId}"))
+        AudioEncoder.isConfigSupported = async (config) => ({ supported: true, config });`,
+    });
+    await openDownload(page, base, fixtures.surround);
+    const heard = await ears(page);
+    // Left minus right, in dB.
+    const lean = (name: keyof typeof speakers) =>
+      heard[name][0] - heard[name][1];
+    expect(lean("frontLeft")).toBeGreaterThan(20);
+    expect(lean("surroundLeft")).toBeGreaterThan(20);
+    expect(lean("frontRight")).toBeLessThan(-20);
+    expect(lean("surroundRight")).toBeLessThan(-20);
+    expect(Math.abs(lean("center"))).toBeLessThan(1);
   }, 60_000);
 
   test("a TrueHD-only download asks for a server copy", async () => {

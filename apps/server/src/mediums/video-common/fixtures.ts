@@ -21,6 +21,8 @@ export interface VideoFixtureOptions {
   audioChannels?: 2 | 6;
   /** The first audio Stream carries a 440 Hz tone from this second on, silent before; default silent throughout. */
   toneFrom?: number;
+  /** The first audio Stream carries a tone of its own in each channel, in Hz, in ffmpeg's channel order. */
+  channelTones?: readonly number[];
   /** Adds a second audio Stream, Japanese stereo AAC carrying a 440 Hz tone; the first stays silent. */
   toneAudio?: boolean;
   /** Subtitle Streams in order, each showing "Fixture" for `subtitleTime`; default one SRT. */
@@ -156,6 +158,7 @@ export async function createVideoFixture(
     audioChannels = 2,
     toneAudio = false,
     toneFrom,
+    channelTones,
     subtitles = ["srt"],
     subtitleTime = { start: 0, end: 0.8 },
   } = options;
@@ -281,9 +284,11 @@ export async function createVideoFixture(
         "-f",
         "lavfi",
         "-i",
-        toneFrom === undefined
-          ? `anullsrc=r=48000:cl=${layout}`
-          : `aevalsrc=exprs='if(gte(t,${toneFrom}),0.5*sin(2*PI*440*t),0)':s=48000:c=${layout}`,
+        channelTones !== undefined
+          ? `aevalsrc=exprs='${channelTones.map((hz) => `0.1*sin(2*PI*${hz}*t)`).join("|")}':s=48000:c=${layout}`
+          : toneFrom === undefined
+            ? `anullsrc=r=48000:cl=${layout}`
+            : `aevalsrc=exprs='if(gte(t,${toneFrom}),0.5*sin(2*PI*440*t),0)':s=48000:c=${layout}`,
         ...tone.input,
         ...subtitleFiles.flatMap(({ format, path: subtitlePath }) => [
           "-f",
