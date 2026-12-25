@@ -1,4 +1,10 @@
-import type { DownloadRecord } from "../downloads/index.ts";
+import { get } from "svelte/store";
+import {
+  type GrowingFile,
+  growingFile,
+  type ReadBytes,
+} from "../downloads/growing.ts";
+import type { DownloadRecord, Downloads } from "../downloads/index.ts";
 import {
   cannotPlay,
   heartbeatMs,
@@ -19,8 +25,8 @@ export type DownloadPlayback = {
     DownloadRecord,
     "versionId" | "container" | "streams" | "subtitles"
   >;
-  /** Reads one of the download's files: the media by Version id, a subtitle by name. */
-  file: (name: string) => Promise<Blob>;
+  /** Where the download is kept: `file` reads its media by Version id, a subtitle by name. */
+  downloads: Pick<Downloads, "subscribe" | "file" | "prioritise">;
   /** The Version's probed length; reported positions never pass it. */
   durationSeconds: number | null;
   /** Where to start, in seconds; null starts at the beginning. */
@@ -38,7 +44,7 @@ export type DownloadPlayback = {
 };
 
 type SubtitleOption = PlannedTracks["subtitleStreams"][number] & {
-  source: (file: DownloadPlayback["file"]) => Promise<SubtitleSource>;
+  source: (media: ReadBytes) => Promise<SubtitleSource>;
 };
 
 // Embedded subtitle codecs drawn offline, by the probe's names: text, ASS and images.
@@ -55,7 +61,10 @@ const drawnCodecs = new Set([
  * The subtitles a download offers: its Matroska text, ASS and image tracks, then
  * the stored files saved with it, numbered past every embedded Stream.
  */
-function subtitleOptions(record: DownloadPlayback["record"]): SubtitleOption[] {
+function subtitleOptions({
+  record,
+  downloads,
+}: Pick<DownloadPlayback, "record" | "downloads">): SubtitleOption[] {
   const embedded = record.streams.filter(
     (stream) => stream.kind === "subtitle",
   );
@@ -72,9 +81,9 @@ function subtitleOptions(record: DownloadPlayback["record"]): SubtitleOption[] {
               language: stream.language,
               title: stream.title,
               forced: stream.forced,
-              source: async (file: DownloadPlayback["file"]) => ({
+              source: async (read: ReadBytes) => ({
                 kind: "embedded" as const,
-                file: await file(record.versionId),
+                read,
                 position,
                 forced: stream.forced,
               }),
@@ -88,26 +97,42 @@ function subtitleOptions(record: DownloadPlayback["record"]): SubtitleOption[] {
       language: track.language,
       title: null,
       forced: track.forced,
-      source: async (file: DownloadPlayback["file"]) => ({
+      source: async () => ({
         kind: "file" as const,
-        file: await file(track.name),
+        file: await downloads.file(track.name),
         format: track.format,
       }),
     })),
   ];
 }
 
+// Less than this buffered past the playhead, playback has run dry.
+const dryAheadSeconds = 1;
+
+/** How many seconds past the playhead are buffered. */
+function bufferedAhead({ buffered, currentTime }: HTMLVideoElement): number {
+  for (let i = 0; i < buffered.length; i += 1)
+    // The first frame can sit just past the start.
+    if (
+      buffered.start(i) <= currentTime + dryAheadSeconds &&
+      buffered.end(i) >= currentTime
+    )
+      return buffered.end(i) - currentTime;
+  return 0;
+}
+
 /**
  * Plays a download from browser storage with no server: the File is remuxed
  * to fragmented MP4 in the page and fed through Media Source Extensions, and
- * the chosen subtitles are drawn over it. Progress goes to `onProgress` on
- * the online player's cadence. A download this browser can't play reports
- * why instead.
+ * the chosen subtitles are drawn over it. A download that is still running
+ * plays what is on disk and buffers where it runs out; one that stopped
+ * starts again. Progress goes to `onProgress` on the online player's cadence.
+ * A download this browser can't play reports why instead.
  */
 export function playDownload(options: DownloadPlayback): {
   close(options?: { completed?: boolean }): Promise<void>;
 } {
-  const { video, record, onNotice } = options;
+  const { video, record, downloads, onNotice } = options;
   const { streams } = record;
   const events = new AbortController();
   let closing = false;
@@ -116,6 +141,7 @@ export function playDownload(options: DownloadPlayback): {
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   // As online, only a session that started playing has progress to record.
   let started = false;
+  let growing: GrowingFile | undefined;
 
   const position = () =>
     options.durationSeconds === null
@@ -134,7 +160,26 @@ export function playDownload(options: DownloadPlayback): {
     if (!closing) onNotice({ title: cannotPlay, message, retry: false });
   };
 
-  const subtitles = subtitleOptions(record);
+  /** Says so once playback needs bytes that a stopped download won't bring. */
+  const checkDry = () => {
+    if (growing?.stuck() && bufferedAhead(video) < dryAheadSeconds)
+      onNotice(stalled);
+  };
+
+  /** The media: a whole File, or a reader that follows its download. */
+  async function openMedia(): Promise<Blob | GrowingFile> {
+    const { versionId } = record;
+    const saved = get(downloads).records.find(
+      (entry) => entry.versionId === versionId,
+    );
+    if (saved === undefined || saved.state === "complete")
+      return downloads.file(versionId);
+    growing = growingFile(downloads, versionId, events.signal, checkDry);
+    await downloads.prioritise(versionId);
+    return growing;
+  }
+
+  const subtitles = subtitleOptions(options);
   // Unless the viewer chose, a forced track shows and others wait to be asked.
   const shownSubtitle =
     options.choice.subtitleStreamIndex === undefined
@@ -143,10 +188,10 @@ export function playDownload(options: DownloadPlayback): {
           (option) => option.index === options.choice.subtitleStreamIndex,
         );
 
-  async function showSubtitle() {
+  async function showSubtitle(media: ReadBytes) {
     if (shownSubtitle === undefined) return;
     try {
-      const source = await shownSubtitle.source(options.file);
+      const source = await shownSubtitle.source(media);
       const { showSubtitles } = await import("./subtitles.ts");
       if (closing) return;
       const shown = await showSubtitles(video, source);
@@ -194,7 +239,8 @@ export function playDownload(options: DownloadPlayback): {
             .findIndex((stream) => stream.index === plan.audioStreamIndex);
     // Mediabunny loads only when a download plays.
     const { openRemux } = await import("./remux.ts");
-    const remux = await openRemux(await options.file(record.versionId));
+    const media = await openMedia();
+    const remux = await openRemux(media);
     releases.push(() => remux.dispose());
     if (closing) return;
     const prepared = await remux.prepare(audio, plan.convert);
@@ -204,6 +250,7 @@ export function playDownload(options: DownloadPlayback): {
       return;
     }
     on("error", () => onNotice(stalled));
+    on("waiting", checkDry);
     on("playing", () => {
       started = true;
     });
@@ -217,11 +264,16 @@ export function playDownload(options: DownloadPlayback): {
     progressive = attachProgressive(video, {
       openRun: async (start) => ({ body: prepared.run(start), offset: 0 }),
       mime: prepared.mime,
-      durationSeconds: remux.durationSeconds,
+      durationSeconds: remux.durationSeconds ?? options.durationSeconds,
       startAt: options.startAt ?? 0,
       onError: () => onNotice(stalled),
     });
-    void showSubtitle();
+    void showSubtitle(
+      media instanceof Blob
+        ? async (start, end) =>
+            new Uint8Array(await media.slice(start, end).arrayBuffer())
+        : media.peek,
+    );
     if (!options.paused)
       void video.play().catch(() => {
         // The browser refused autoplay; the controls stay ready for a click.
@@ -229,6 +281,8 @@ export function playDownload(options: DownloadPlayback): {
   }
 
   const opened = open().catch((error: unknown) => {
+    // Closing cuts off a read that waits for the download.
+    if (closing) return;
     console.error(error);
     refuse("Thalia can't read this download.");
   });

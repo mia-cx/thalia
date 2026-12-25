@@ -17,6 +17,7 @@ function record(
     container: "matroska",
     streams: [],
     written: state === "complete" ? 10 : 4,
+    flushed: state === "complete" ? 10 : 4,
     state,
     etag: null,
     subtitles: [],
@@ -121,10 +122,13 @@ describe("downloadedDetail", () => {
     expect(detail?.versions.map((version) => version.id)).toEqual(["kept"]);
   });
 
-  test("has nothing for an unfinished download or another Item", () => {
+  test("opens an unfinished download, which plays what is on disk", () => {
     expect(
-      downloadedDetail([record(movie, "kept", "paused")], "m-a"),
-    ).toBeUndefined();
+      downloadedDetail([record(movie, "kept", "paused")], "m-a")?.title,
+    ).toBe("Arrival");
+  });
+
+  test("has nothing for another Item", () => {
     expect(downloadedDetail([record(movie, "kept")], "m-b")).toBeUndefined();
   });
 });
