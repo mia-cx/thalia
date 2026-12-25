@@ -21,8 +21,14 @@ const Account = Schema.Struct({
   password: Schema.Literal("set", "empty", "external"),
   preferDirectStream: Schema.Boolean,
   autoplayNextEpisode: Schema.Boolean,
+  /** The language of the audio Stream the user last picked. */
+  audioLanguage: Schema.NullOr(Schema.String),
+  /** The same for subtitles; `off` when the user last turned them off. */
+  subtitleLanguage: Schema.NullOr(Schema.String),
 });
 const accountOutput = Schema.standardSchemaV1(Account);
+/** A Stream's language tag; 35 characters fits any BCP 47 tag. */
+const Language = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(35));
 const emptyOutput = Schema.standardSchemaV1(Schema.Struct({}));
 
 async function accountOf(context: {
@@ -59,6 +65,8 @@ async function accountOf(context: {
     password: account.passwordState,
     preferDirectStream: account.preferDirectStream,
     autoplayNextEpisode: account.autoplayNextEpisode,
+    audioLanguage: account.audioLanguage,
+    subtitleLanguage: account.subtitleLanguage,
   };
 }
 
@@ -77,6 +85,8 @@ export const accountProcedures = {
           displayName: Schema.optional(Schema.String),
           preferDirectStream: Schema.optional(Schema.Boolean),
           autoplayNextEpisode: Schema.optional(Schema.Boolean),
+          audioLanguage: Schema.optional(Language),
+          subtitleLanguage: Schema.optional(Language),
         }),
       ),
     )
@@ -90,6 +100,8 @@ export const accountProcedures = {
           await writePlaybackPreferences(context.db, me, me, {
             preferDirectStream: input.preferDirectStream,
             autoplayNextEpisode: input.autoplayNextEpisode,
+            audioLanguage: input.audioLanguage,
+            subtitleLanguage: input.subtitleLanguage,
           });
         }),
       );

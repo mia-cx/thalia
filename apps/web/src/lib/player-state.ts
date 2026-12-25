@@ -101,8 +101,14 @@ export function createPlayer(options: {
   upNext?: { autoplay: boolean } | null;
   /** Runs once when the player moves on; the session close as completed has already started. */
   onNext?: () => void;
-  /** The Streams the first session plays; the server picks what is absent. */
-  streams?: StreamChoice;
+  /** The Streams a Version starts on; the server picks what is absent. */
+  streamsFor?: (versionId: string) => StreamChoice;
+  /** The viewer picked an audio or subtitle Stream in this language. */
+  onLanguage?: (picked: {
+    audioLanguage?: string;
+    /** `"off"` when they turned subtitles off. */
+    subtitleLanguage?: string;
+  }) => void;
   /** Remembers quality, speed and boost on the device. */
   prefs?: PrefsStore;
   /** Applies a volume boost as a gain level over unity; 1 is Off. */
@@ -159,7 +165,9 @@ export function createPlayer(options: {
   store.subscribe((next) => (current = next));
 
   const holds = new Set<Hold>();
-  let streams: StreamChoice = options.streams ?? {};
+  const streamsFor = (versionId: string) =>
+    options.streamsFor?.(versionId) ?? {};
+  let streams = streamsFor(current.versionId);
   /** The subtitle Stream index C toggles back on. */
   let subtitlesOff: number | null = null;
   let session: Session | undefined;
@@ -588,12 +596,23 @@ export function createPlayer(options: {
     /** Plays the audio Stream at `index`, restarting the session in place. */
     async chooseAudio(index: number) {
       activity();
+      const audioLanguage = current.tracks?.audioStreams.find(
+        (stream) => stream.index === index,
+      )?.language;
+      if (audioLanguage) options.onLanguage?.({ audioLanguage });
       streams = { ...streams, audioStreamIndex: index };
       await restart(current.versionId, streams);
     },
     /** Plays the subtitle Stream at `index`, or none when null. */
     async chooseSubtitles(index: number | null) {
       activity();
+      const subtitleLanguage =
+        index === null
+          ? "off"
+          : current.tracks?.subtitleStreams.find(
+              (stream) => stream.index === index,
+            )?.language;
+      if (subtitleLanguage) options.onLanguage?.({ subtitleLanguage });
       streams = { ...streams, subtitleStreamIndex: index };
       await restart(current.versionId, streams);
     },
@@ -611,11 +630,11 @@ export function createPlayer(options: {
         subtitlesOff ?? tracks.subtitleStreams[0]?.index ?? null,
       );
     },
-    /** Switches Versions at the same position; streams reset per File. */
+    /** Switches Versions at the same position; each Version starts on its own Streams. */
     async chooseVersion(id: string) {
       activity();
       if (id === current.versionId || current.switching) return;
-      streams = {};
+      streams = streamsFor(id);
       subtitlesOff = null;
       await restart(id, streams);
     },
@@ -649,7 +668,7 @@ export function createPlayer(options: {
       patch({ quality: choice });
       if (switchingVersion) {
         // A different Version brings different Streams; the old ones are invalid.
-        streams = {};
+        streams = streamsFor(versionId);
         subtitlesOff = null;
       }
       await restart(versionId ?? current.versionId, streams);

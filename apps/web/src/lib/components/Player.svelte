@@ -23,7 +23,11 @@ import PlayerSettings from "$lib/components/PlayerSettings.svelte";
 import Scrubber from "$lib/components/Scrubber.svelte";
 import { Button } from "$lib/components/ui/button/index.ts";
 import * as Slider from "$lib/components/ui/slider/index.ts";
-import { carryStreams } from "$lib/next-episode.ts";
+import {
+  type Languages,
+  matchStreams,
+  playingLanguages,
+} from "$lib/languages.ts";
 import { formatPosition, pickVersion } from "$lib/playback.ts";
 import { play, type StreamChoice } from "$lib/player.ts";
 import { playerPrefs } from "$lib/player-prefs.ts";
@@ -63,6 +67,10 @@ function loadItem() {
       progressVersionId: progress?.versionId ?? null,
       next,
       autoplay,
+      languages: {
+        audioLanguage: account?.audioLanguage ?? null,
+        subtitleLanguage: account?.subtitleLanguage ?? null,
+      },
     };
   });
 }
@@ -132,8 +140,10 @@ $effect(() => {
   // Episodes; createMediaElementSource throws on a second call.
   boost ??= createBoost(media);
   const amplify = boost.amplify;
-  // The previous Episode's playing Streams carry their languages across.
-  const carried = carryStreams(carriedTracks, initial.streams);
+  // The remembered languages come first; the previous Episode's playing ones
+  // cover what they don't match.
+  let remembered: Languages = itemData.languages;
+  const carried = playingLanguages(carriedTracks);
   carriedTracks = undefined;
   player = untrack(() =>
     createPlayer({
@@ -152,7 +162,21 @@ $effect(() => {
             noScroll: true,
           });
       },
-      streams: carried,
+      streamsFor: (versionId) => {
+        const streams =
+          detailNow.versions.find((version) => version.id === versionId)
+            ?.streams ?? [];
+        return {
+          ...matchStreams(carried, streams),
+          ...matchStreams(remembered, streams),
+        };
+      },
+      onLanguage: (picked) => {
+        remembered = { ...remembered, ...picked };
+        client.account.update(picked).catch(() => {
+          // The pick still plays; the next one is saved again.
+        });
+      },
       open: (request) =>
         play({
           video: media,
