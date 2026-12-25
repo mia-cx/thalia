@@ -227,6 +227,24 @@ const context = $derived(detail?.context ?? null);
 const shown = $derived(playerState?.controls ?? true);
 /** A notice replaced playback: only Settings and Full Screen stay usable. */
 const stopped = $derived(playerState?.notice !== undefined);
+/**
+ * The scrubber's lighter band: what the browser buffered, or for a download
+ * what is on disk, its share of the bytes standing in for its share of the time.
+ */
+const buffered = $derived.by(() => {
+  if (playerState === undefined) return [];
+  const playing = playerState.versionId;
+  if (item.data?.download?.versionId !== playing) return playerState.buffered;
+  const record = $downloads.records.find(
+    (entry) => entry.versionId === playing,
+  );
+  if (record === undefined) return playerState.buffered;
+  const { state, flushed, bytes } = record;
+  if (state === "complete") return [{ start: 0, end: playerState.duration }];
+  // The size is 0 until the server gives it.
+  if (bytes === 0) return [];
+  return [{ start: 0, end: playerState.duration * (flushed / bytes) }];
+});
 
 $effect(() => {
   if (video === undefined || detail === undefined) return;
@@ -716,7 +734,7 @@ const VolumeIcon = $derived(
         <Scrubber
           position={playerState?.position ?? 0}
           duration={playerState?.duration ?? 0}
-          buffered={playerState?.buffered ?? []}
+          {buffered}
           onseek={(seconds) => player?.seek(seconds)}
         />
         <span class="min-w-14 text-footnote tabular-nums text-white/80"
