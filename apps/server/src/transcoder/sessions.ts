@@ -1001,8 +1001,6 @@ export function createSessionManager(
         audioStream: session.outputs.audioStream,
         audio: session.outputs.audio,
         burnSubtitle: session.outputs.burnSubtitle,
-        // Copied audio seeks its own input to the same anchor.
-        audioStartSeconds: offset,
       });
       const proc = Bun.spawn(["ffmpeg", ...args], {
         stdin: "ignore",

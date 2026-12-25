@@ -26,7 +26,9 @@ describe("progressiveArguments", () => {
     // session reports the source offset in x-stream-offset.
     expect(args).not.toContain("-copyts");
     expect(args).toContain("-avoid_negative_ts");
-    expect(args[args.indexOf("-avoid_negative_ts") + 1]).toBe("make_zero");
+    expect(args[args.indexOf("-avoid_negative_ts") + 1]).toBe(
+      "make_non_negative",
+    );
     expect(args).toContain("-f");
     expect(args).toContain("mp4");
     expect(args).toContain("pipe:1");
@@ -212,10 +214,11 @@ describe("progressive stream (ffmpeg)", () => {
     expect(code).toBe(0);
     const { timescales, moofs: found } = moofs(data);
     expect(found.length).toBeGreaterThan(0);
-    // Video timescale first, then audio; the first fragment's decode time is
-    // the source time of its first frame: 0 here.
-    expect(found[0]?.tfdts[0]).toBe(0);
+    // Video timescale first, then audio. The AAC delay before source zero
+    // comes first in the stream, so the video starts one AAC frame in.
     expect(timescales.length).toBe(2);
+    const videoStart = (found[0]?.tfdts[0] ?? 0) / (timescales[0] ?? 0);
+    expect(videoStart).toBeCloseTo(1024 / 48_000, 2);
   });
 
   test("a copy seek writes timestamps relative to the keyframe it starts on", async () => {
@@ -262,9 +265,11 @@ describe("progressive stream (ffmpeg)", () => {
     });
     const data = new Uint8Array(await new Response(proc.stdout).arrayBuffer());
     expect(await proc.exited).toBe(0);
-    const { moofs: found } = moofs(data);
+    const { timescales, moofs: found } = moofs(data);
     expect(found.length).toBeGreaterThan(0);
-    expect(found[0]?.tfdts[0]).toBe(0);
+    // The AAC encoder's delay comes first, so the video starts one AAC frame in.
+    const videoStart = (found[0]?.tfdts[0] ?? 0) / (timescales[0] ?? 0);
+    expect(videoStart).toBeCloseTo(1024 / 48_000, 2);
   });
 
   test("aborting the fetch's signal kills ffmpeg", async () => {
@@ -380,8 +385,6 @@ describe("stream head", () => {
         stripDolbyVision: false,
       },
       audio: { action: "copy", codec: "aac", channels: 2 },
-      // The session seeks the copied audio to the video's anchor.
-      audioStartSeconds: await keyframeAt(7),
     });
     const keyframe = await keyframeAt(7);
     expect(keyframe).toBeCloseTo(6, 5);
@@ -406,7 +409,6 @@ describe("stream head", () => {
         stripDolbyVision: false,
       },
       audio: { action: "copy", codec: "aac", channels: 2 },
-      audioStartSeconds: await keyframeAt(10.5),
     });
     const keyframe = await keyframeAt(10.5);
     const offset = keyframe - head.video;
@@ -433,16 +435,36 @@ describe("stream head", () => {
         burnSubtitles: false,
       },
       audio: { action: "copy", codec: "aac", channels: 2 },
-      audioStartSeconds: 7,
     });
     const offset = 7 - head.video;
     expect(head.video + offset).toBeCloseTo(7, 2);
-    // Copied audio presents near the seek, one aac frame (~21 ms) of slack.
-    if (head.audio !== null) {
-      const audio = await audioAt(7);
-      expect(audio).toBeDefined();
-      expect(Math.abs(head.audio + offset - (audio ?? 0))).toBeLessThan(0.05);
-    }
+    // Copied audio comes from the keyframe the demuxer seeked to, ahead of
+    // the encode's start, and presents at its own source position.
+    const audio = await audioAt(await keyframeAt(7));
+    expect(Math.abs((head.audio ?? 0) + offset - (audio ?? 0))).toBeLessThan(
+      0.05,
+    );
+  });
+
+  test("re-encoded audio beside a copied video starts at the seek, not at the keyframe", async () => {
+    const start = 7;
+    const keyframe = await keyframeAt(start);
+    const head = await headFor({
+      inputPath: inputPathForHead,
+      startSeconds: start,
+      video: {
+        action: "copy",
+        codec: "h264",
+        hdr: "sdr",
+        stripDolbyVision: false,
+      },
+      audio: { action: "transcode", codec: "aac", channels: 2 },
+    });
+    const audio = (head.audio ?? 0) + keyframe - head.video;
+    // Audio that starts after the seek leaves a gap at the position, and the
+    // browser waits there forever; one AAC frame early is the encoder's delay.
+    expect(audio).toBeLessThanOrEqual(start);
+    expect(audio).toBeGreaterThan(start - 0.05);
   });
 
   test("a partial buffer parses as null until the moof completes", async () => {
