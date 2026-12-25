@@ -1,10 +1,11 @@
+import type { ReadBytes } from "../downloads/growing.ts";
 import { openMatroskaSubtitles, type SubtitleBlock } from "./matroska.ts";
 
 /** The subtitles to draw: an embedded track of the File, or a subtitle file saved with the download. */
 export type SubtitleSource =
   | {
       kind: "embedded";
-      file: Blob;
+      read: ReadBytes;
       /** The track's place among the File's subtitle tracks. */
       position: number;
       /** A forced track: of an image track, only forced captions show. */
@@ -130,7 +131,7 @@ export async function showSubtitles(
     }
     return textTrack(video, source.format === "srt" ? srtToVtt(text) : text);
   }
-  const reader = await openMatroskaSubtitles(source.file);
+  const reader = await openMatroskaSubtitles(source.read);
   const track = reader?.tracks[source.position];
   if (reader === null || track === undefined)
     throw new Error("The download has no such subtitle track.");

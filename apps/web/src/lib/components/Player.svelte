@@ -24,8 +24,13 @@ import PlayerSettings from "$lib/components/PlayerSettings.svelte";
 import Scrubber from "$lib/components/Scrubber.svelte";
 import { Button } from "$lib/components/ui/button/index.ts";
 import * as Slider from "$lib/components/ui/slider/index.ts";
-import { type DownloadRecord, downloads } from "$lib/downloads/index.ts";
+import {
+  type DownloadRecord,
+  downloads,
+  downloadsSupported,
+} from "$lib/downloads/index.ts";
 import { carryStreams } from "$lib/next-episode.ts";
+import { browserDecodes, offlinePlan } from "$lib/offline/playable.ts";
 import { playDownload } from "$lib/offline/session.ts";
 import { offlineProgress } from "$lib/offline-progress.ts";
 import { formatPosition, pickVersion } from "$lib/playback.ts";
@@ -66,9 +71,30 @@ type Loaded = {
   progressVersionId: string | null;
   next: Awaited<ReturnType<typeof client.playback.next>>;
   autoplay: boolean;
-  /** The download an offline player plays. */
+  /** The download that plays in place of a server stream of its Version. */
   download?: DownloadRecord;
+  /** Where the viewer left off in the download, in seconds; null offline. */
+  resumeAt: number | null;
 };
+
+/**
+ * This browser's unfinished download of a Version. It plays from disk, so
+ * the server doesn't send the same file twice at once. A failed one, or one
+ * this browser can't play, leaves the Version to the server.
+ */
+async function unfinishedDownload(
+  versionId: string | undefined,
+): Promise<DownloadRecord | undefined> {
+  if (!downloadsSupported()) return undefined;
+  await downloads.restore();
+  return get(downloads).records.find(
+    (entry) =>
+      entry.versionId === versionId &&
+      entry.state !== "complete" &&
+      entry.state !== "failed" &&
+      !("reason" in offlinePlan(entry.streams, browserDecodes)),
+  );
+}
 
 // The Version choice is part of the load: a link that names no Version plays
 // the one the viewer's progress is on, so the session waits for both reads.
@@ -84,6 +110,15 @@ async function loadOnline(): Promise<Loaded> {
       : null;
   const account = await client.account.get().catch(() => null);
   const autoplay = account?.autoplayNextEpisode ?? true;
+  const download = await unfinishedDownload(
+    pickVersion(detail.versions, versionId, progress?.versionId)?.id,
+  );
+  const resume =
+    download === undefined
+      ? null
+      : await client.playback
+          .resume({ itemId: detail.id, versionId: download.versionId })
+          .catch(() => null);
   return {
     detail: {
       id: detail.id,
@@ -100,16 +135,17 @@ async function loadOnline(): Promise<Loaded> {
     progressVersionId: progress?.versionId ?? null,
     next,
     autoplay,
+    download,
+    resumeAt: resume?.positionSeconds ?? null,
   };
 }
 
-/** The finished download of the Item reads like a detail with one Version; none when it's gone. */
+/** The Item's download reads like a detail with one Version; none when it's gone. */
 async function loadDownload(): Promise<Loaded> {
   await downloads.restore();
   const record = get(downloads).records.find(
     (entry) =>
       entry.itemId === id &&
-      entry.state === "complete" &&
       (versionId === null || entry.versionId === versionId),
   );
   return {
@@ -140,6 +176,7 @@ async function loadDownload(): Promise<Loaded> {
     next: null,
     autoplay: false,
     download: record,
+    resumeAt: null,
   };
 }
 
@@ -190,6 +227,24 @@ const context = $derived(detail?.context ?? null);
 const shown = $derived(playerState?.controls ?? true);
 /** A notice replaced playback: only Settings and Full Screen stay usable. */
 const stopped = $derived(playerState?.notice !== undefined);
+/**
+ * The scrubber's lighter band: what the browser buffered, or for a download
+ * what is on disk, its share of the bytes standing in for its share of the time.
+ */
+const buffered = $derived.by(() => {
+  if (playerState === undefined) return [];
+  const playing = playerState.versionId;
+  if (item.data?.download?.versionId !== playing) return playerState.buffered;
+  const record = $downloads.records.find(
+    (entry) => entry.versionId === playing,
+  );
+  if (record === undefined) return playerState.buffered;
+  const { state, flushed, bytes } = record;
+  if (state === "complete") return [{ start: 0, end: playerState.duration }];
+  // The size is 0 until the server gives it.
+  if (bytes === 0) return [];
+  return [{ start: 0, end: playerState.duration * (flushed / bytes) }];
+});
 
 $effect(() => {
   if (video === undefined || detail === undefined) return;
@@ -232,7 +287,7 @@ $effect(() => {
           detailNow.versions.find((version) => version.id === request.versionId)
             ?.durationSeconds ?? null;
         const download = itemData.download;
-        if (download === undefined)
+        if (download?.versionId !== request.versionId)
           return play({
             video: media,
             itemId: detailNow.id,
@@ -250,9 +305,9 @@ $effect(() => {
         return playDownload({
           video: media,
           record: download,
-          file: downloads.file,
+          downloads,
           durationSeconds,
-          startAt: request.startAt,
+          startAt: request.startAt ?? itemData.resumeAt,
           paused: request.paused,
           choice: request.streams,
           onNotice: request.onNotice,
@@ -260,13 +315,15 @@ $effect(() => {
           onProgress:
             userId === undefined
               ? undefined
-              : (progress) =>
+              : (progress) => {
                   offlineProgress.record({
                     userId,
                     itemId: download.itemId,
                     versionId: download.versionId,
                     ...progress,
-                  }),
+                  });
+                  if (!offline) void offlineProgress.flush(userId);
+                },
         });
       },
       prefs: playerPrefs,
@@ -677,7 +734,7 @@ const VolumeIcon = $derived(
         <Scrubber
           position={playerState?.position ?? 0}
           duration={playerState?.duration ?? 0}
-          buffered={playerState?.buffered ?? []}
+          {buffered}
           onseek={(seconds) => player?.seek(seconds)}
         />
         <span class="min-w-14 text-footnote tabular-nums text-white/80"

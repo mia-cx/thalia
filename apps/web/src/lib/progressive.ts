@@ -224,6 +224,12 @@ export function attachProgressive(
       }
     }
     const reader = run.body.getReader();
+    // A superseded run stops producing, even mid-read; close aborts it too.
+    current.signal.addEventListener(
+      "abort",
+      () => void reader.cancel().catch(() => {}),
+      { once: true },
+    );
     const stopped = () => current.signal.aborted || closed.signal.aborted;
     try {
       for (;;) {
@@ -236,9 +242,6 @@ export function attachProgressive(
     } catch {
       if (!stopped()) fail();
       return;
-    } finally {
-      // A superseded run stops producing; a fetch body is already aborted.
-      if (stopped()) void reader.cancel().catch(() => {});
     }
     if (stopped()) return;
     // The stream ended: natural end near the duration is fine, else an error.

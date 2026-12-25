@@ -4,6 +4,7 @@ import {
   AudioSampleSink,
   AudioSampleSource,
   BlobSource,
+  CustomSource,
   canEncodeAudio,
   EncodedAudioPacketSource,
   type EncodedPacket,
@@ -16,7 +17,10 @@ import {
   NullTarget,
   Output,
   QUALITY_HIGH,
+  type Source,
 } from "mediabunny";
+import type { GrowingFile } from "../downloads/growing.ts";
+import { clustersEnd } from "./matroska.ts";
 import { browserDecodes, type Conversion, pickConversion } from "./playable.ts";
 
 /** Runs of one video and audio choice: their MSE MIME, and a run from any second. */
@@ -32,7 +36,8 @@ export type Prepared = {
 
 /** A downloaded File opened for remuxing to fragmented MP4. */
 export type Remux = {
-  durationSeconds: number;
+  /** Null when a file that is still downloading doesn't say. */
+  durationSeconds: number | null;
   /**
    * Readies runs with the audio track at `audio` among the File's audio
    * tracks, or none for null. `convert` decodes it in software and encodes
@@ -110,17 +115,57 @@ async function prepareConversion(track: InputAudioTrack): Promise<Conversion> {
   return conversion;
 }
 
-/** Opens `file` with its own index (Matroska cues, MP4 sample tables) for remuxing. */
-export async function openRemux(file: Blob): Promise<Remux> {
-  const input = new Input({
-    source: new BlobSource(file),
-    formats: ALL_FORMATS,
+/**
+ * A source over a file that is still downloading. A Matroska cue index past
+ * the clusters is left out until the whole file is there: waiting for it
+ * would hold up the start until the download ends. Seeks then walk the
+ * clusters instead.
+ */
+async function growingSource(file: GrowingFile): Promise<Source> {
+  const size = await file.size();
+  const end = file.whole() ? size : ((await clustersEnd(file.read)) ?? size);
+  return new CustomSource({
+    getSize: () => end,
+    read: (from, to) => file.stream(from, to),
+    prefetchProfile: "fileSystem",
+    // A failed read ahead fails again, and is reported, when it is needed.
+    handleUnhandledError: () => {},
   });
+}
+
+/** A file opened with its own index (Matroska cues, MP4 sample tables), until `dispose`. */
+async function openTracks(source: Source) {
+  const input = new Input({ source, formats: ALL_FORMATS });
   try {
     const video = await input.getPrimaryVideoTrack();
     if (video === null) throw new Error("The download has no video track.");
     const audioTracks = await input.getAudioTracks();
-    const durationSeconds = await input.computeDuration();
+    return { input, video, audioTracks, dispose: () => input.dispose() };
+  } catch (error) {
+    input.dispose();
+    throw error;
+  }
+}
+
+/** The tracks one run reads, and what frees them after it. */
+type RunTracks = {
+  video: InputVideoTrack;
+  audio: InputAudioTrack | null;
+  dispose(): void;
+};
+
+/** Opens `file` for remuxing: a whole File, or one that is still downloading. */
+export async function openRemux(file: Blob | GrowingFile): Promise<Remux> {
+  const growing = file instanceof Blob ? null : file;
+  const { input, video, audioTracks, dispose } = await openTracks(
+    file instanceof Blob ? new BlobSource(file) : await growingSource(file),
+  );
+  try {
+    // The exact duration is in the last packets, which may not be there yet.
+    const durationSeconds =
+      growing === null
+        ? await input.computeDuration()
+        : await input.getDurationFromMetadata();
     return {
       durationSeconds,
       async prepare(position, convert) {
@@ -136,20 +181,37 @@ export async function openRemux(file: Blob): Promise<Remux> {
         ].filter((codec) => codec !== null);
         return {
           mime: `video/mp4; codecs="${codecs.join(",")}"`,
-          run: (start) => remuxRun(video, audio, conversion, start),
+          run: (start) =>
+            remuxRun(
+              async () => {
+                if (growing === null) return { video, audio, dispose() {} };
+                // A run of its own drops its waiting reads when a seek ends it,
+                // and finds the cue index once the download is whole.
+                const own = await openTracks(await growingSource(growing));
+                return {
+                  video: own.video,
+                  audio:
+                    position === null
+                      ? null
+                      : (own.audioTracks[position] ?? null),
+                  dispose: own.dispose,
+                };
+              },
+              conversion,
+              start,
+            ),
         };
       },
-      dispose: () => input.dispose(),
+      dispose,
     };
   } catch (error) {
-    input.dispose();
+    dispose();
     throw error;
   }
 }
 
 function remuxRun(
-  video: InputVideoTrack,
-  audio: InputAudioTrack | null,
+  open: () => Promise<RunTracks>,
   conversion: Conversion | null,
   start: number,
 ): ReadableStream<Uint8Array> {
@@ -168,9 +230,14 @@ function remuxRun(
     target: new NullTarget(),
   });
   const feeds: Feed[] = [];
+  let tracks: RunTracks | undefined;
   let finished = false;
+  let cancelled = false;
 
   async function setup() {
+    tracks = await open();
+    if (cancelled) return tracks.dispose();
+    const { video, audio } = tracks;
     const videoCodec = await video.getCodec();
     if (videoCodec === null) throw new Error("Unknown video codec.");
     const videoSource = new EncodedVideoPacketSource(videoCodec);
@@ -182,6 +249,8 @@ function remuxRun(
         (packet) =>
           packet ?? videoSink.getFirstKeyPacket({ verifyKeyPackets: true }),
       );
+    // A run cancelled before its first read never awaits it.
+    key.catch(() => {});
     feeds.push(
       feed(
         async () => {
@@ -268,6 +337,7 @@ function remuxRun(
     if (earliest === undefined) {
       await output.finalize();
       finished = true;
+      tracks?.dispose();
       return;
     }
     await feeds[earliest]?.write();
@@ -283,6 +353,8 @@ function remuxRun(
         else controller.enqueue(chunk);
       },
       async cancel() {
+        cancelled = true;
+        tracks?.dispose();
         await Promise.all(feeds.map((entry) => entry.stop()));
         if (!finished) await output.cancel();
       },

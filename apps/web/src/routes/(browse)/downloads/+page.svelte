@@ -318,27 +318,6 @@ async function changeFolder(call: () => Promise<void>) {
   <div class="flex items-center gap-1">
     {#if $downloads.moving.includes(record.versionId) || (record.fileName !== null && !folderOpen)}
       <!-- Nothing to do until the move ends or the folder opens. -->
-    {:else if record.state === "queued" || record.state === "downloading"}
-      {@render action("Pause download", PauseIcon, () =>
-        downloads.pause(record.versionId),
-      )}
-      {@render action("Cancel download", XIcon, () =>
-        downloads.remove(record.versionId),
-      )}
-    {:else if record.state === "paused"}
-      {@render action("Resume download", PlayIcon, () =>
-        downloads.resume(record.versionId),
-      )}
-      {@render action("Cancel download", XIcon, () =>
-        downloads.remove(record.versionId),
-      )}
-    {:else if record.state === "failed"}
-      {@render action("Try again", RotateCcwIcon, () =>
-        downloads.resume(record.versionId),
-      )}
-      {@render action("Cancel download", XIcon, () =>
-        downloads.remove(record.versionId),
-      )}
     {:else}
       {#if !("reason" in offlinePlan(record.streams, browserDecodes))}
         <Tooltip.Root>
@@ -358,18 +337,41 @@ async function changeFolder(call: () => Promise<void>) {
           <Tooltip.Content>Play</Tooltip.Content>
         </Tooltip.Root>
       {/if}
-      {#if record.fileName !== null}
-        {@render action("Move to browser storage", FolderOutputIcon, () =>
-          downloads.move(record.versionId, "browser"),
+      {#if record.state === "queued" || record.state === "downloading"}
+        {@render action("Pause download", PauseIcon, () =>
+          downloads.pause(record.versionId),
         )}
-      {:else if folderOpen}
-        {@render action("Move to folder", FolderInputIcon, () =>
-          downloads.move(record.versionId, "folder"),
+        {@render action("Cancel download", XIcon, () =>
+          downloads.remove(record.versionId),
+        )}
+      {:else if record.state === "paused"}
+        {@render action("Resume download", DownloadIcon, () =>
+          downloads.resume(record.versionId),
+        )}
+        {@render action("Cancel download", XIcon, () =>
+          downloads.remove(record.versionId),
+        )}
+      {:else if record.state === "failed"}
+        {@render action("Try again", RotateCcwIcon, () =>
+          downloads.resume(record.versionId),
+        )}
+        {@render action("Cancel download", XIcon, () =>
+          downloads.remove(record.versionId),
+        )}
+      {:else}
+        {#if record.fileName !== null}
+          {@render action("Move to browser storage", FolderOutputIcon, () =>
+            downloads.move(record.versionId, "browser"),
+          )}
+        {:else if folderOpen}
+          {@render action("Move to folder", FolderInputIcon, () =>
+            downloads.move(record.versionId, "folder"),
+          )}
+        {/if}
+        {@render action("Delete download", Trash2Icon, () =>
+          downloads.remove(record.versionId),
         )}
       {/if}
-      {@render action("Delete download", Trash2Icon, () =>
-        downloads.remove(record.versionId),
-      )}
     {/if}
   </div>
 {/snippet}

@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { get } from "svelte/store";
+import { growingFile } from "./growing.ts";
 import { createDownloads, type DownloadFile } from "./store.ts";
 import { itemDetail } from "./testing.ts";
 
@@ -18,6 +19,9 @@ class FakeFile {
   }
   stream() {
     return new Blob([this.data.slice()]).stream();
+  }
+  slice(start: number, end: number) {
+    return new Blob([this.data.slice(start, end)]);
   }
 }
 
@@ -346,6 +350,90 @@ describe("downloads store", () => {
     expect(fileOf(root)).toEqual(bytes);
   });
 
+  test("a read past the flushed bytes waits for the running download, with no request of its own", async () => {
+    const root = new FakeDir();
+    const gate = deferred();
+    const { transport, calls } = fakeFetch(bytes, {
+      gates: [gate.promise],
+    });
+    const { storage } = fakeStorage();
+    await seedIndex(
+      root,
+      [{ ...input, written: 16, state: "paused" }],
+      bytes.slice(0, 16),
+    );
+    const store = makeStore(root, transport, storage);
+    await store.restore();
+    await store.resume(input.versionId);
+    const closed = new AbortController();
+    let stuck = 0;
+    const file = growingFile(store, input.versionId, closed.signal, () => {
+      stuck += 1;
+    });
+    expect(await file.read(4, 12)).toEqual(bytes.slice(4, 12));
+    let landed = false;
+    const waiting = file.read(12, 40).then((read) => {
+      landed = true;
+      return read;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(landed).toBe(false);
+    gate.resolve();
+    expect(await waiting).toEqual(bytes.slice(12, 40));
+    expect(stuck).toBe(0);
+    expect(calls.map((call) => call.range)).toEqual(["bytes=16-"]);
+    closed.abort();
+  });
+
+  test("a read that waits on a paused download reports it, and lands once it resumes", async () => {
+    const root = new FakeDir();
+    const { transport } = fakeFetch(bytes);
+    const { storage } = fakeStorage();
+    await seedIndex(
+      root,
+      [{ ...input, written: 16, state: "paused" }],
+      bytes.slice(0, 16),
+    );
+    const store = makeStore(root, transport, storage);
+    await store.restore();
+    const closed = new AbortController();
+    const file = growingFile(store, input.versionId, closed.signal, () => {});
+    const waiting = file.read(12, 40);
+    await waitFor(() => file.stuck());
+    await store.resume(input.versionId);
+    expect(await waiting).toEqual(bytes.slice(12, 40));
+    expect(file.stuck()).toBe(false);
+    closed.abort();
+  });
+
+  test("a prioritised download goes ahead of the running one, which picks up after it", async () => {
+    const root = new FakeDir();
+    const gate = deferred();
+    const { transport, calls } = fakeFetch(bytes, {
+      chunk: 8,
+      gates: [undefined, gate.promise],
+    });
+    const { storage } = fakeStorage();
+    const store = makeStore(root, transport, storage);
+    const wanted = "01900000-0000-7000-8000-000000000003";
+    await store.start(input);
+    await waitFor(() => fileOf(root)?.length === 8);
+    await store.start({ ...input, versionId: wanted });
+    await store.prioritise(wanted);
+    gate.resolve();
+    await waitFor(() =>
+      get(store).records.every((record) => record.state === "complete"),
+    );
+    expect(
+      calls.map(({ url, range }) => [url.includes(wanted), range]),
+    ).toEqual([
+      [false, undefined],
+      [true, undefined],
+      [false, "bytes=8-"],
+    ]);
+    expect(fileOf(root)).toEqual(bytes);
+  });
+
   test("a 200 answer to a Range request restarts the file", async () => {
     const root = new FakeDir();
     const gate = deferred();
@@ -640,6 +728,7 @@ describe("downloads store", () => {
       {
         ...input,
         written: 16,
+        flushed: 16,
         state: "paused",
         etag: null,
         subtitles: [],
@@ -831,6 +920,7 @@ describe("downloads store", () => {
       {
         ...input,
         written: 8,
+        flushed: 8,
         state: "paused",
         etag: null,
         subtitles: [],
