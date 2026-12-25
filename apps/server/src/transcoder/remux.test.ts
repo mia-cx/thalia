@@ -8,6 +8,7 @@ import { readKeyframeIndex } from "../mediums/video-common/keyframes.ts";
 import { probeVideo } from "../mediums/video-common/probe.ts";
 import { deriveSegmentTimeline } from "../playback/timeline.ts";
 import { parseSegmentList, remuxArguments, startRemuxRun } from "./remux.ts";
+import { firstSegmentBurst } from "./testing.ts";
 
 const probeFormat = async (path: string) => {
   const proc = Bun.spawn(
@@ -333,8 +334,7 @@ describe("remux", () => {
     .includes("libx265");
   const hevcTest = test.skipIf(!hasLibx265);
 
-  // The dovi_rpu bitstream filter arrived in ffmpeg 7.1; the runtime image has
-  // it, the CI runner's apt ffmpeg 6.1 does not.
+  // The dovi_rpu bitstream filter arrived in ffmpeg 7.1.
   const hasDoviFilter = Bun.spawnSync(["ffmpeg", "-hide_banner", "-bsfs"])
     .stdout.toString()
     .includes("dovi_rpu");
@@ -480,7 +480,7 @@ describe("remux", () => {
         startIndex: 0,
         directory: runDir,
         videoCodec: "h264",
-        readRate: { rate: 1, initialBurstSeconds: 3.5 },
+        readRate: firstSegmentBurst,
       },
       (indexes) => batches.push(indexes),
     );
