@@ -87,9 +87,9 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
     };
     // What the player asks the API before it opens a session; the rest fails.
     const answers: Record<string, unknown> = {
-      "/rpc/setup/status": { complete: true },
-      "/rpc/me": { user: { id: crypto.randomUUID(), username: "viewer" } },
-      "/rpc/items/get": {
+      "/api/rpc/setup/status": { complete: true },
+      "/api/rpc/me": { user: { id: crypto.randomUUID(), username: "viewer" } },
+      "/api/rpc/items/get": {
         id: itemId,
         kind: "movie",
         title: "Film",
@@ -106,8 +106,8 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
           },
         ],
       },
-      "/rpc/playback/getProgress": null,
-      "/rpc/playback/resume": { positionSeconds: 0 },
+      "/api/rpc/playback/getProgress": null,
+      "/api/rpc/playback/resume": { positionSeconds: 0 },
     };
     const build = join(webBuild, "..");
     server = Bun.serve({
@@ -117,8 +117,7 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
         const url = normalize(
           decodeURIComponent(new URL(request.url).pathname),
         );
-        if (url.startsWith("/rpc") || url.startsWith("/api"))
-          requests.push(url);
+        if (url.startsWith("/api")) requests.push(url);
         if (url.endsWith(`/versions/${versionId}/download`)) {
           const from = Number(
             /^bytes=(\d+)-/.exec(request.headers.get("range") ?? "")?.[1] ?? 0,
@@ -131,10 +130,11 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
           });
         }
         if (url in answers) return Response.json({ json: answers[url] });
-        if (url.startsWith("/rpc") || url.startsWith("/api"))
-          return new Response(null, { status: 404 });
-        const file = join(build, url);
-        if (url !== "/" && existsSync(file))
+        if (url.startsWith("/api")) return new Response(null, { status: 404 });
+        // The build is mounted at /web.
+        const asset = url.replace(/^\/web(?=\/)/, "");
+        const file = join(build, asset);
+        if (asset !== "/" && existsSync(file))
           return new Response(Bun.file(file));
         return new Response(Bun.file(webBuild), {
           headers: { "content-type": "text/html" },
@@ -158,7 +158,7 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
     limit = written;
     broken = false;
     // A page without the app, so no transfer holds the file.
-    await page.goto(`${base}/robots.txt`);
+    await page.goto(`${base}/web/_app/version.json`);
     await page.eval(`(async () => {
       const root = await navigator.storage.getDirectory();
       const dir = await root.getDirectoryHandle("downloads", { create: true });
@@ -175,7 +175,7 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
       await save("index.json", ${JSON.stringify(JSON.stringify([{ ...record, written, state: "paused" }]))});
     })()`);
     requests = [];
-    await page.goto(`${base}/play/${itemId}?version=${versionId}${query}`);
+    await page.goto(`${base}/web/play/${itemId}?version=${versionId}${query}`);
     await page.waitFor(`${video}?.readyState >= 2`, 30_000);
     await page.eval(`${video}.play()`);
     await page.waitFor(`${video}.currentTime > 0.5`, 30_000);
@@ -205,7 +205,7 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
     // The one download request is all the media the server sent.
     expect(downloads()).toBe(1);
     expect(
-      requests.filter((url) => url.startsWith("/rpc/playback/plan")),
+      requests.filter((url) => url.startsWith("/api/rpc/playback/plan")),
     ).toEqual([]);
   }, 120_000);
 

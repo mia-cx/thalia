@@ -118,18 +118,18 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             );
             server = await startThalia("api", { databaseUrl: url, port: 0 });
             const base = `http://127.0.0.1:${server.apiServer?.port}`;
-            await signIn(page, base, token, "/downloads");
+            await signIn(page, base, token, "/web/downloads");
             await page.waitFor("navigator.serviceWorker.controller !== null");
             await page.waitFor(hasText("Choose folder"));
             await page.eval(clickText("Choose folder"));
             await page.waitFor(hasText("Unlink"));
 
-            await page.goto(`${base}/movies/${itemId}`);
+            await page.goto(`${base}/web/movies/${itemId}`);
             await page.waitFor(byLabel("Download"), 30_000);
             await page.eval(clickLabel("Download"));
             // Keep the document alive while the copy and index writes finish.
             await page.eval(
-              `document.querySelector('a[href="/downloads"]')?.click()`,
+              `document.querySelector('a[href="/web/downloads"]')?.click()`,
             );
             await page.waitFor(byLabel("Move to browser storage"), 30_000);
             await page.waitFor(hasText("In disk"), 30_000);
@@ -155,19 +155,19 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             server = undefined;
             // Page.reload answers before the new document commits, so the old
             // one could pass the wait; navigating answers once it commits.
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(hasText("In disk"), 30_000);
-            await page.goto(`${base}/movies/${itemId}`);
+            await page.goto(`${base}/web/movies/${itemId}`);
             await page.waitFor("document.title === 'Arrival · Thalia'", 30_000);
 
             // It plays from the folder, its subtitle with it.
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Play"), 30_000);
             await page.eval(clickLabel("Play"));
             await page.waitFor(`${video}?.readyState >= 2`, 30_000);
             await page.waitFor(`${activeCues}.includes("Kept")`, 30_000);
 
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Move to browser storage"), 30_000);
             await page.eval(clickLabel("Move to browser storage"));
             await page.waitFor(byLabel("Move to folder"), 30_000);

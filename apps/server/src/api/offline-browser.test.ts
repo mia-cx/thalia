@@ -136,7 +136,7 @@ const video = "document.querySelector('video')";
 /** Opens a download in the player and clicks Play if the browser refused autoplay. */
 async function openDownload(page: Page, base: string, entry: Fixture) {
   await page.goto(
-    `${base}/play/${entry.itemId}?version=${entry.versionId}&offline`,
+    `${base}/web/play/${entry.itemId}?version=${entry.versionId}&offline`,
   );
   await page.waitFor(`${video}?.readyState >= 2`, 30_000);
   await page.eval(`(() => {
@@ -404,10 +404,11 @@ describe.skipIf(browser === undefined)("offline playback", () => {
         );
         if (path.startsWith("/__fixtures/"))
           return new Response(Bun.file(join(dir, path.slice(12))));
-        if (path.startsWith("/rpc") || path.startsWith("/api"))
-          return new Response(null, { status: 404 });
-        const file = join(build, path);
-        if (path !== "/" && existsSync(file))
+        if (path.startsWith("/api")) return new Response(null, { status: 404 });
+        // The build is mounted at /web.
+        const asset = path.replace(/^\/web(?=\/)/, "");
+        const file = join(build, asset);
+        if (asset !== "/" && existsSync(file))
           return new Response(Bun.file(file));
         return new Response(Bun.file(webBuild), {
           headers: { "content-type": "text/html" },
@@ -417,7 +418,7 @@ describe.skipIf(browser === undefined)("offline playback", () => {
     base = `http://127.0.0.1:${server.port}`;
     page = await openPage();
     await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await page.goto(`${base}/`);
+    await page.goto(`${base}/web/`);
     // The service worker keeps the shell, so the player opens with nothing serving it.
     await page.eval("navigator.serviceWorker.ready.then(() => true)");
     await page.eval(`(async () => {
@@ -477,7 +478,7 @@ describe.skipIf(browser === undefined)("offline playback", () => {
       return;
     }
     await page.goto(
-      `${base}/play/${fixtures.hevc.itemId}?version=${fixtures.hevc.versionId}&offline`,
+      `${base}/web/play/${fixtures.hevc.itemId}?version=${fixtures.hevc.versionId}&offline`,
     );
     await page.waitFor(noticeText, 30_000);
     expect(await page.eval<string>(noticeText)).toContain(
@@ -529,7 +530,7 @@ describe.skipIf(browser === undefined)("offline playback", () => {
 
   test("a TrueHD-only download asks for a server copy", async () => {
     await page.goto(
-      `${base}/play/${fixtures.truehd.itemId}?version=${fixtures.truehd.versionId}&offline`,
+      `${base}/web/play/${fixtures.truehd.itemId}?version=${fixtures.truehd.versionId}&offline`,
     );
     await page.waitFor(noticeText, 30_000);
     expect(await page.eval<string>(noticeText)).toContain(

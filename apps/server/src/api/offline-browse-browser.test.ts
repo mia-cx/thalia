@@ -153,7 +153,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               .innerJoin(items, eq(items.id, episodes.itemId))
               .orderBy(episodes.episodeNumber);
             const episodePath = (row: (typeof episodeRows)[number]) =>
-              `/shows/${show}/seasons/${row.seasonId}/episodes/${row.id}`;
+              `/web/shows/${show}/seasons/${row.seasonId}/episodes/${row.id}`;
             const arrivalPoster = await addArtwork(
               db,
               moviesRoot,
@@ -171,11 +171,11 @@ describe.skipIf(!databaseUrl || browser === undefined)(
 
             server = await startThalia("api", { databaseUrl: url, port: 0 });
             const base = `http://127.0.0.1:${server.apiServer?.port}`;
-            await signIn(page, base, token, `/movies/${arrival}`);
+            await signIn(page, base, token, `/web/movies/${arrival}`);
             // Downloads stay usable offline only once the service worker controls the page.
             await page.waitFor("navigator.serviceWorker.controller !== null");
             for (const path of [
-              `/movies/${arrival}`,
+              `/web/movies/${arrival}`,
               ...episodeRows.toReversed().map(episodePath),
             ]) {
               await page.goto(`${base}${path}`);
@@ -184,13 +184,13 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               await page.waitFor(byLabel("Downloaded"), 30_000);
             }
             // Visit Zodiac online so only its being downloaded, not its being unseen, differs.
-            await page.goto(`${base}/movies/${zodiac}`);
+            await page.goto(`${base}/web/movies/${zodiac}`);
             await page.waitFor(byLabel("Download"), 30_000);
 
             await server.stop();
             server = undefined;
 
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Delete download"), 30_000);
             const listed = await page.eval<{
               headings: string[];
@@ -203,7 +203,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               await Promise.all(images.map((img) => img.decode().catch(() => {})));
               return {
                 headings: [...main.querySelectorAll("h2, h3")].map((h) => h.textContent.trim()),
-                rows: [...main.querySelectorAll("a[href^='/movies/'], a[href^='/shows/']")].map((a) => a.textContent.replace(/\\s+/g, " ").trim()),
+                rows: [...main.querySelectorAll("a[href^='/web/movies/'], a[href^='/web/shows/']")].map((a) => a.textContent.replace(/\\s+/g, " ").trim()),
                 images: images.length,
                 loaded: images.every((img) => img.complete && img.naturalWidth > 0),
               };
@@ -223,12 +223,12 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             expect(listed.images).toBe(2);
             expect(listed.loaded).toBe(true);
 
-            await page.goto(`${base}/movies/${arrival}`);
+            await page.goto(`${base}/web/movies/${arrival}`);
             await page.waitFor("document.title === 'Arrival · Thalia'", 30_000);
             const play = await page.eval<string | null>(
               `[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Play')?.getAttribute('href') ?? null`,
             );
-            expect(play).toStartWith(`/play/${arrival}?version=`);
+            expect(play).toStartWith(`/web/play/${arrival}?version=`);
             // Play opens the download, with the server still down.
             await page.goto(`${base}${play}`);
             await page.waitFor(
@@ -236,13 +236,13 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               30_000,
             );
 
-            await page.goto(`${base}/movies/${zodiac}`);
+            await page.goto(`${base}/web/movies/${zodiac}`);
             await page.waitFor(
               "document.body.innerText.includes('Not available offline')",
               30_000,
             );
 
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Delete download"), 30_000);
             expect(await page.eval<string[]>(savedArtwork)).toEqual(
               [arrivalPoster, showPoster].sort(),
