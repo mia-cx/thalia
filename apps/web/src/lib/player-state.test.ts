@@ -406,6 +406,15 @@ describe("player state", () => {
     ]);
   });
 
+  test("a subtitle pick doesn't ask again for a preferred audio Stream that was refused", async () => {
+    const { requests, player, tracks } = setup({
+      streamsFor: () => ({ audioStreamIndex: 1 }),
+    });
+    requests[0]?.onTracks(tracks({ audioStreamIndex: 0 }));
+    await player.chooseSubtitles(3);
+    expect(requests[1]?.streams).toEqual({ subtitleStreamIndex: 3 });
+  });
+
   test("a notice shows and holds the controls; retry reopens and clears it", async () => {
     const { media, requests, player, state, play } = setup();
     play();

@@ -388,6 +388,16 @@ export function createPlayer(options: {
       onTracks: (tracks) => {
         if (mine !== generation) return;
         creditsStart = tracks.creditsStartSeconds;
+        // The Version fell back to its defaults; a later pick of one Stream
+        // mustn't ask for the other refused one again.
+        const { audioStreamIndex: audio, subtitleStreamIndex: subtitle } =
+          streams;
+        if (
+          preferred &&
+          ((audio !== undefined && audio !== tracks.audioStreamIndex) ||
+            (subtitle !== undefined && subtitle !== tracks.subtitleStreamIndex))
+        )
+          streams = {};
         patch({ tracks, switching: false });
         evaluateUpNext();
       },
