@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { createLocalUser, setupAdmin } from "../auth/accounts.ts";
 import { login } from "../auth/sessions.ts";
 import { migrateDatabase } from "../db/migrate.ts";
-import { progress, sessionRegistry } from "../db/schema/index.ts";
+import { plays, progress, sessionRegistry } from "../db/schema/index.ts";
 import { databaseUrl, withDatabase } from "../db/testing.ts";
 import { startThalia } from "../index.ts";
 import { scanDirectory } from "../libraries/scan.ts";
@@ -83,7 +83,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             server = await startThalia("api", { databaseUrl: url, port: 0 });
             const port = server.apiServer?.port;
             const base = `http://127.0.0.1:${port}`;
-            await signIn(page, base, token, `/movies/${itemId}`);
+            await signIn(page, base, token, `/web/movies/${itemId}`);
             await page.waitFor("navigator.serviceWorker.controller !== null");
             await page.waitFor(byLabel("Download"), 30_000);
             await page.eval(`${byLabel("Download")}.click()`);
@@ -102,7 +102,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
                 );
               return row;
             };
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Play"), 30_000);
             await page.eval(`${byLabel("Play")}.click()`);
             await page.waitFor(`${video}?.readyState >= 2`, 30_000);
@@ -131,6 +131,9 @@ describe.skipIf(!databaseUrl || browser === undefined)(
                 state: "stopped",
               },
             ]);
+            expect(await db.select().from(plays)).toMatchObject([
+              { userId: viewer.id, itemId, playMethod: "direct-play" },
+            ]);
 
             // Watched to 2 s on another Version since; the browser learns of
             // it on the Downloads page, then loses the server.
@@ -143,7 +146,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
                 updatedAt: new Date(),
               })
               .where(eq(progress.itemId, itemId));
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(
               `localStorage.getItem('thalia.positions')?.includes('"positionSeconds":2,')`,
             );
@@ -152,7 +155,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
 
             // Played from the Downloads page with the server down, to the end.
             const playedFrom = Date.now();
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(byLabel("Play"), 30_000);
             await page.eval(`${byLabel("Play")}.click()`);
             await page.waitFor(`${video}?.readyState >= 2`, 30_000);
@@ -165,7 +168,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             })()`);
             await page.waitFor(`${video}.ended`, 30_000);
             // A fresh load, so the wait below can't pass on the old page.
-            await page.goto(`${base}/downloads`);
+            await page.goto(`${base}/web/downloads`);
             await page.waitFor(
               "document.querySelector('h1')?.textContent === 'Downloads'",
             );
