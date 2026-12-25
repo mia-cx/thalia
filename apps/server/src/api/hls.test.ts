@@ -25,6 +25,7 @@ import { startThalia } from "../index.ts";
 import { scanDirectory } from "../libraries/scan.ts";
 import { createLibrary } from "../libraries/service.ts";
 import { createVideoFixture } from "../mediums/video-common/fixtures.ts";
+import { firstSegmentBurst } from "../transcoder/testing.ts";
 import type { thaliaRouter } from "./router.ts";
 
 HLS.setOptions({ strictMode: true });
@@ -180,7 +181,7 @@ describe.skipIf(!databaseUrl)("hls playback", () => {
           scratchDir,
           idleMs: 500,
           waitMs: 400,
-          readRate: { rate: 1, initialBurstSeconds: 3.5 },
+          readRate: firstSegmentBurst,
         },
       });
       try {
