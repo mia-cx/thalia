@@ -9,6 +9,7 @@ import Trash2Icon from "@lucide/svelte/icons/trash-2";
 import XIcon from "@lucide/svelte/icons/x";
 import { onMount } from "svelte";
 import { toast } from "svelte-sonner";
+import { page } from "$app/state";
 import {
   formatBytes,
   itemHref,
@@ -36,6 +37,7 @@ import {
   offlineHref,
   offlinePlan,
 } from "$lib/offline/playable.ts";
+import { refreshDownloadPositions } from "$lib/offline-progress.ts";
 
 const supported = downloadsSupported();
 const canLink = folderSupported();
@@ -50,6 +52,8 @@ const folderOpen = $derived(folder?.access === "granted");
 
 onMount(() => {
   if (supported) void downloads.restore();
+  const userId = page.data.me?.user.id;
+  if (userId !== undefined) void refreshDownloadPositions(userId);
   if (canLink) void downloadFolder.restore();
 });
 

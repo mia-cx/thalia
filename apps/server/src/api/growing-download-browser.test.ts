@@ -221,7 +221,8 @@ describe.skipIf(browser === undefined)("playing a running download", () => {
   }, 120_000);
 
   test("a download that breaks off says so once playback runs dry, and Try again picks it up", async () => {
-    await play(0.15, "&offline");
+    // The test before left off past what is on disk here.
+    await play(0.15, "&offline&t=0");
     broken = true;
     await page.waitFor(noticeText, 60_000);
     expect(await page.eval<string>(noticeText)).toContain("Playback stopped");

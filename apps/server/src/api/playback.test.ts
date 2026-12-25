@@ -34,6 +34,7 @@ import {
   writeGlobalBitrateCap,
   writePlaybackSettings,
 } from "../playback/settings.ts";
+import { listPlaybackSessions } from "./playback-sessions.ts";
 import type { thaliaRouter } from "./router.ts";
 
 const device = {
@@ -258,6 +259,51 @@ function planRequest(forwardedFor?: string) {
 }
 
 describe.skipIf(!databaseUrl)("api playback", () => {
+  test("a client playing its own copy opens a session that counts and shows as playing", () =>
+    withDatabase(async (db, url) => {
+      await migrateDatabase(db);
+      const fx = await seedPlayback(db);
+      await db
+        .update(files)
+        .set({
+          chapters: [{ title: "Credits", startSeconds: 100, endSeconds: 120 }],
+        })
+        .where(eq(files.id, fx.file.id));
+      const server = await startThalia("api", { databaseUrl: url, port: 0 });
+      try {
+        const client = rpcClient(
+          `http://127.0.0.1:${server.apiServer?.port}`,
+          fx.accountToken,
+        );
+        const itemId = fx.item.id;
+        const opened = await client.playback.open({
+          itemId,
+          versionId: fx.version.id,
+        });
+        expect(opened.creditsStartSeconds).toBe(100);
+        const started = await client.playback.start({
+          sessionId: opened.sessionId,
+          itemId,
+          positionSeconds: 5,
+        });
+        expect(started.progress).toMatchObject({
+          positionSeconds: 5,
+          playCount: 1,
+        });
+        expect(await listPlaybackSessions(db, fx.admin.id)).toMatchObject([
+          {
+            id: opened.sessionId,
+            state: "playing",
+            playMethod: "direct-play",
+            deviceName: device.deviceName,
+            user: { id: fx.owner.id },
+          },
+        ]);
+      } finally {
+        await server.stop();
+      }
+    }));
+
   test("direct play returns a scoped token URL and a starting session", () =>
     withDatabase(async (db, url) => {
       await migrateDatabase(db);

@@ -15,8 +15,9 @@ import {
   sessionRegistry,
   versions,
 } from "../db/schema/index.ts";
+import { creditsStartSeconds } from "../mediums/video-common/credits.ts";
 import { emitPluginEvents } from "../plugins/events.ts";
-import { callerClient } from "./planning.ts";
+import { callerClient, loadPlaybackSource } from "./planning.ts";
 
 type Caller = Awaited<ReturnType<typeof authenticate>>;
 type ProgressDb = Pick<Database, "select">;
@@ -358,18 +359,57 @@ export async function resolvePlaySession(
   const { durationSeconds } = version;
   if (found !== undefined)
     return { sessionId: found.id, state: found.state, durationSeconds };
+  const opened = await insertSession(db, caller, itemId, version.id);
+  return { sessionId: opened.id, state: opened.state, durationSeconds };
+}
+
+/**
+ * Opens a session for a client that plays its own copy of a Version, such as a
+ * download, so it reports like a streamed one. It counts as direct play and
+ * needs the download permission.
+ */
+export async function openPlayback(
+  db: Database,
+  caller: Caller,
+  input: { itemId: string; versionId: string },
+) {
+  const { version, file } = await loadPlaybackSource(
+    db,
+    caller.user.id,
+    input.itemId,
+    input.versionId,
+    // The session also grants the original at any bitrate, as a download does.
+    "download",
+  );
+  const session = await insertSession(db, caller, input.itemId, version.id);
+  return {
+    sessionId: session.id,
+    creditsStartSeconds: creditsStartSeconds(
+      file.chapters,
+      version.durationSeconds ?? file.durationSeconds ?? 0,
+    ),
+  };
+}
+
+/** Registers a starting direct-play session under the caller's app and device. */
+async function insertSession(
+  db: Database,
+  caller: Caller,
+  itemId: string,
+  versionId: string,
+) {
   const client = await callerClient(db, caller);
-  const opened = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const [row] = await tx
       .insert(sessionRegistry)
       .values({
-        userId,
+        userId: caller.user.id,
         itemId,
-        versionId: version.id,
+        versionId,
         playMethod: "direct-play",
         state: "starting",
         ...client,
-        credentialId,
+        credentialId: caller.credential.id,
       })
       .returning({ id: sessionRegistry.id, state: sessionRegistry.state });
     if (row === undefined) throw new Error("Session insert returned no row.");
@@ -380,7 +420,6 @@ export async function resolvePlaySession(
     });
     return row;
   });
-  return { sessionId: opened.id, state: opened.state, durationSeconds };
 }
 
 /** Marks a planned session playing and records its first position. */
