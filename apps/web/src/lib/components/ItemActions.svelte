@@ -28,6 +28,7 @@ import {
 } from "$lib/downloads/index.ts";
 import { readFailure } from "$lib/errors.ts";
 import { followLibrary } from "$lib/events.ts";
+import { offlineProgress, refreshPositions } from "$lib/offline-progress.ts";
 import { webBase } from "$lib/paths.js";
 import { pickVersion } from "$lib/playback.ts";
 import { createRatingWrites } from "$lib/rating.ts";
@@ -49,10 +50,18 @@ const {
 } = $props();
 
 const admin = $derived(page.data.me?.admin === true);
+const userId = $derived(page.data.me?.user.id);
 
 // Resume on the Version the viewer was watching, from where the server says
 // that Version picks up.
 const start = resource(async () => {
+  if (offline) {
+    const [version] = detail.versions;
+    if (version === undefined) return null;
+    const positionSeconds =
+      userId === undefined ? null : offlineProgress.resumeAt(userId, detail.id);
+    return { versionId: version.id, positionSeconds: positionSeconds ?? 0 };
+  }
   const progress = await client.playback.getProgress({ itemId: detail.id });
   const version = pickVersion(detail.versions, null, progress?.versionId);
   if (version === undefined) return null;
@@ -162,6 +171,13 @@ const downloadable = $derived(
 const downloadRecord = $derived(
   $downloads.records.find((record) => record.itemId === detail.id),
 );
+
+// A download keeps where the viewer left off, to resume without the server.
+const downloaded = $derived(downloadRecord !== undefined);
+$effect(() => {
+  if (downloaded && !offline && userId !== undefined)
+    void refreshPositions(userId, [detail.id]);
+});
 
 function downloadLabel(record: DownloadRecord | undefined): string {
   if (record === undefined) return "Download";

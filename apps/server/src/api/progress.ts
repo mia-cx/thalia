@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import {
+  openPlayback,
   getProgress as readProgress,
   resumeProgress,
   startPlayback,
@@ -74,6 +75,26 @@ const resume = authenticated
         ),
       ),
     ),
+  );
+
+const open = authenticatedMutation
+  .route({ method: "POST", path: "/playback/open" })
+  .input(
+    Schema.standardSchemaV1(
+      Schema.Struct({ itemId: Schema.UUID, versionId: Schema.UUID }),
+    ),
+  )
+  .output(
+    Schema.standardSchemaV1(
+      Schema.Struct({
+        sessionId: Schema.UUID,
+        /** Where the credits start in seconds, when known; reaching them counts as watched. */
+        creditsStartSeconds: Schema.NullOr(Schema.Number),
+      }),
+    ),
+  )
+  .handler(async ({ context, input }) =>
+    runApi(fromHost(() => openPlayback(context.db, context.caller, input))),
   );
 
 const start = authenticatedMutation
@@ -196,6 +217,7 @@ const sync = authenticatedMutation
 export const progressProcedures = {
   getProgress,
   resume,
+  open,
   start,
   progress: heartbeat,
   stop,

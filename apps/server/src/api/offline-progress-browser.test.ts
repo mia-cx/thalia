@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { createLocalUser, setupAdmin } from "../auth/accounts.ts";
 import { login } from "../auth/sessions.ts";
 import { migrateDatabase } from "../db/migrate.ts";
-import { progress } from "../db/schema/index.ts";
+import { progress, sessionRegistry } from "../db/schema/index.ts";
 import { databaseUrl, withDatabase } from "../db/testing.ts";
 import { startThalia } from "../index.ts";
 import { scanDirectory } from "../libraries/scan.ts";
@@ -24,7 +24,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
   "offline progress",
   () => {
     test(
-      "a download played offline to the end survives a reload and reaches the server once it is back",
+      "a download reports to the server while online, resumes offline from the server's position, and what is played offline survives a reload and reaches the server once it is back",
       () =>
         withDatabase(async (db, url) => {
           if (browser === undefined) throw new Error("Expected a browser.");
@@ -88,6 +88,65 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             await page.waitFor(byLabel("Download"), 30_000);
             await page.eval(`${byLabel("Download")}.click()`);
             await page.waitFor(byLabel("Downloaded"), 30_000);
+
+            // Played with the server up, it is a play like any streamed one.
+            const progressRow = async () => {
+              const [row] = await db
+                .select()
+                .from(progress)
+                .where(
+                  and(
+                    eq(progress.userId, viewer.id),
+                    eq(progress.itemId, itemId),
+                  ),
+                );
+              return row;
+            };
+            await page.goto(`${base}/downloads`);
+            await page.waitFor(byLabel("Play"), 30_000);
+            await page.eval(`${byLabel("Play")}.click()`);
+            await page.waitFor(`${video}?.readyState >= 2`, 30_000);
+            await page.eval(`${video}.play()`);
+            await page.waitFor(`${video}.ended`, 30_000);
+            await page.waitFor(`${queued} === '[]'`, 30_000);
+            expect(await progressRow()).toMatchObject({
+              versionId,
+              completed: true,
+              playCount: 1,
+            });
+            await page.eval("history.back()");
+            // Leaving the player stops the session.
+            const readSessions = () => db.select().from(sessionRegistry);
+            const stopBy = Date.now() + 10_000;
+            while (
+              (await readSessions())[0]?.state !== "stopped" &&
+              Date.now() < stopBy
+            )
+              await Bun.sleep(100);
+            expect(await readSessions()).toMatchObject([
+              {
+                userId: viewer.id,
+                versionId,
+                playMethod: "direct-play",
+                state: "stopped",
+              },
+            ]);
+
+            // Watched to 2 s on another Version since; the browser learns of
+            // it on the Downloads page, then loses the server.
+            await db
+              .update(progress)
+              .set({
+                versionId: null,
+                positionSeconds: 2,
+                completed: false,
+                updatedAt: new Date(),
+              })
+              .where(eq(progress.itemId, itemId));
+            await page.goto(`${base}/downloads`);
+            await page.waitFor(
+              `localStorage.getItem('thalia.positions')?.includes('"positionSeconds":2,')`,
+            );
             await server.stop();
             server = undefined;
 
@@ -97,6 +156,9 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             await page.waitFor(byLabel("Play"), 30_000);
             await page.eval(`${byLabel("Play")}.click()`);
             await page.waitFor(`${video}?.readyState >= 2`, 30_000);
+            expect(
+              await page.eval<number>(`${video}.currentTime`),
+            ).toBeGreaterThanOrEqual(2);
             await page.eval(`(() => {
               if (!${video}.paused) return;
               ${byLabel("Play")}?.click();
@@ -113,15 +175,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             const restartedAt = Date.now();
             server = await startThalia("api", { databaseUrl: url, port });
             await page.waitFor(`${queued} === '[]'`, 30_000);
-            const [row] = await db
-              .select()
-              .from(progress)
-              .where(
-                and(
-                  eq(progress.userId, viewer.id),
-                  eq(progress.itemId, itemId),
-                ),
-              );
+            const row = await progressRow();
             expect(row).toMatchObject({ versionId, completed: true });
             // The end of the 4 s movie, dated when it was watched, not synced.
             expect(row?.positionSeconds).toBeCloseTo(4, 0);
