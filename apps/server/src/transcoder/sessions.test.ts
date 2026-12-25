@@ -34,6 +34,7 @@ import {
   type SessionManagerOptions,
   type SessionScope,
 } from "./sessions.ts";
+import { firstSegmentBurst } from "./testing.ts";
 
 HLS.setOptions({ strictMode: true });
 
@@ -159,7 +160,7 @@ describe.skipIf(!databaseUrl)("session manager", () => {
         scratchDir,
         idleMs: 400,
         waitMs: 300,
-        readRate: { rate: 1, initialBurstSeconds: 3.5 },
+        readRate: firstSegmentBurst,
         ...managerOptions,
       });
       try {
