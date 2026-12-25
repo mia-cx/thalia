@@ -141,14 +141,26 @@ export function attachProgressive(
     }
   };
 
+  // A failure waits to be reported until the buffer runs dry; a new run cancels it.
+  let pendingFailure: AbortController | null = null;
+
+  /** Reports the failure once the viewer can see it: when playback can't go on. */
   const fail = () => {
-    if (!failed) {
+    if (failed || pendingFailure !== null) return;
+    const report = () => {
+      pendingFailure = null;
       failed = true;
       options.onError();
-    }
+    };
+    if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return report();
+    pendingFailure = new AbortController();
+    const signal = AbortSignal.any([pendingFailure.signal, closed.signal]);
+    video.addEventListener("waiting", report, { once: true, signal });
   };
 
   async function streamFrom(start: number) {
+    pendingFailure?.abort();
+    pendingFailure = null;
     fetching?.abort();
     fetching = new AbortController();
     const current = fetching;
