@@ -406,13 +406,18 @@ describe("player state", () => {
     ]);
   });
 
-  test("a subtitle pick doesn't ask again for a preferred audio Stream that was refused", async () => {
+  test("a preferred Stream that was refused stays out of later picks; one that plays stays in", async () => {
     const { requests, player, tracks } = setup({
-      streamsFor: () => ({ audioStreamIndex: 1 }),
+      streamsFor: () => ({ audioStreamIndex: 1, subtitleStreamIndex: null }),
     });
-    requests[0]?.onTracks(tracks({ audioStreamIndex: 0 }));
+    requests[0]?.onTracks(
+      tracks({ audioStreamIndex: 0, subtitleStreamIndex: null }),
+    );
+    await player.retry();
+    expect(requests[1]?.streams).toEqual({ subtitleStreamIndex: null });
+    requests[1]?.onTracks(tracks());
     await player.chooseSubtitles(3);
-    expect(requests[1]?.streams).toEqual({ subtitleStreamIndex: 3 });
+    expect(requests[2]?.streams).toEqual({ subtitleStreamIndex: 3 });
   });
 
   test("a notice shows and holds the controls; retry reopens and clears it", async () => {

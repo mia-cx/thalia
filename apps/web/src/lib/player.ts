@@ -118,6 +118,28 @@ export function capHlsLevels(
   return true;
 }
 
+/** Plans the asked Streams. Preferred ones that can't play give way, the subtitles first, so the Version still plays. */
+export function planStreams<Plan>(
+  streams: StreamChoice,
+  preferred: boolean,
+  plan: (choice: StreamChoice) => Promise<Plan>,
+): Promise<Plan> {
+  const { subtitleStreamIndex: _subtitle, ...audioOnly } = streams;
+  const { audioStreamIndex: _audio, ...subtitleOnly } = streams;
+  const fallbacks =
+    preferred && Object.keys(streams).length > 0
+      ? [audioOnly, subtitleOnly, {}]
+      : [];
+  let planning = plan(streams);
+  for (const choice of fallbacks)
+    planning = planning.catch((error: unknown) => {
+      const { code } = readFailure(error);
+      if (code === "CONFLICT" || code === "BAD_REQUEST") return plan(choice);
+      throw error;
+    });
+  return planning;
+}
+
 /**
  * Plans a session, plays it on the video element and reports progress:
  * start on the first frame, a heartbeat while playing, and stop on close.
@@ -313,20 +335,18 @@ export function play(options: PlaybackOptions) {
       at =
         options.startAt ??
         (await client.playback.resume({ itemId, versionId })).positionSeconds;
-      const plan = (streams: StreamChoice) =>
-        client.playback.plan({
-          itemId,
-          versionId,
-          profile: browserProfile(),
-          quality: options.quality,
-          ...streams,
-        });
-      planned = await plan(options.streams).catch((error: unknown) => {
-        const { code } = readFailure(error);
-        const unplayable = code === "CONFLICT" || code === "BAD_REQUEST";
-        if (options.preferred && unplayable) return plan({});
-        throw error;
-      });
+      planned = await planStreams(
+        options.streams,
+        options.preferred,
+        (streams) =>
+          client.playback.plan({
+            itemId,
+            versionId,
+            profile: browserProfile(),
+            quality: options.quality,
+            ...streams,
+          }),
+      );
     } catch (error) {
       // The server is indexing the Version for streaming; keep the spinner up
       // and retry until it gives up or the index lands.
