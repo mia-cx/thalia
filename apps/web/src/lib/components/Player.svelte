@@ -32,7 +32,7 @@ import {
 import { carryStreams } from "$lib/next-episode.ts";
 import { browserDecodes, offlinePlan } from "$lib/offline/playable.ts";
 import { playDownload } from "$lib/offline/session.ts";
-import { offlineProgress } from "$lib/offline-progress.ts";
+import { offlineProgress, refreshPositions } from "$lib/offline-progress.ts";
 import { formatPosition, pickVersion } from "$lib/playback.ts";
 import { play, type StreamChoice } from "$lib/player.ts";
 import { playerPrefs } from "$lib/player-prefs.ts";
@@ -73,7 +73,7 @@ type Loaded = {
   autoplay: boolean;
   /** The download that plays in place of a server stream of its Version. */
   download?: DownloadRecord;
-  /** Where the viewer left off in the download, in seconds; null offline. */
+  /** Where the viewer left off in the download's Item, in seconds; null when unknown. */
   resumeAt: number | null;
 };
 
@@ -96,6 +96,23 @@ async function unfinishedDownload(
   );
 }
 
+// How long a download waits for the server's position before it plays from
+// the last known one.
+const positionWaitMs = 1500;
+
+/** Where the viewer left off in an Item on any device and Version, or as last known when the server doesn't answer. */
+async function resumeAt(itemId: string): Promise<number | null> {
+  const userId = page.data.me?.user.id;
+  if (userId === undefined) return null;
+  if (navigator.onLine)
+    await refreshPositions(
+      userId,
+      [itemId],
+      AbortSignal.timeout(positionWaitMs),
+    );
+  return offlineProgress.resumeAt(userId, itemId);
+}
+
 // The Version choice is part of the load: a link that names no Version plays
 // the one the viewer's progress is on, so the session waits for both reads.
 async function loadOnline(): Promise<Loaded> {
@@ -113,12 +130,6 @@ async function loadOnline(): Promise<Loaded> {
   const download = await unfinishedDownload(
     pickVersion(detail.versions, versionId, progress?.versionId)?.id,
   );
-  const resume =
-    download === undefined
-      ? null
-      : await client.playback
-          .resume({ itemId: detail.id, versionId: download.versionId })
-          .catch(() => null);
   return {
     detail: {
       id: detail.id,
@@ -136,7 +147,7 @@ async function loadOnline(): Promise<Loaded> {
     next,
     autoplay,
     download,
-    resumeAt: resume?.positionSeconds ?? null,
+    resumeAt: download === undefined ? null : await resumeAt(detail.id),
   };
 }
 
@@ -176,7 +187,7 @@ async function loadDownload(): Promise<Loaded> {
     next: null,
     autoplay: false,
     download: record,
-    resumeAt: null,
+    resumeAt: record === undefined ? null : await resumeAt(id),
   };
 }
 
@@ -307,7 +318,10 @@ $effect(() => {
           record: download,
           downloads,
           durationSeconds,
-          startAt: request.startAt ?? itemData.resumeAt,
+          // Another Version can run longer than this one.
+          startAt:
+            request.startAt ??
+            Math.min(itemData.resumeAt ?? 0, durationSeconds ?? Infinity),
           paused: request.paused,
           choice: request.streams,
           onNotice: request.onNotice,

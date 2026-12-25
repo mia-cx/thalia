@@ -39,6 +39,7 @@ describe("offline progress queue", () => {
       storage,
       send: async (entry) => {
         sent.push(entry);
+        return { progress: null };
       },
     });
     expect(await online.flush("mia")).toBe(0);
@@ -63,6 +64,7 @@ describe("offline progress queue", () => {
         sent.push(entry.positionSeconds);
         if (entry.positionSeconds === 700)
           queue.record({ ...update, positionSeconds: 900, completed: true });
+        return { progress: null };
       },
       now: () => new Date(Date.UTC(2026, 9, 21, 10, minute++)),
     });
@@ -88,5 +90,43 @@ describe("offline progress queue", () => {
       send: () => Promise.reject(new ServerUnreachable()),
     });
     expect(await unreachable.flush("guest")).toBe(1);
+  });
+
+  test("resumes from the newest position, the server's or this browser's", async () => {
+    const queue = createProgressQueue({
+      storage: memoryStorage(),
+      // Watched further on another device before this update arrived.
+      send: async () => ({
+        progress: {
+          positionSeconds: 1200,
+          completed: false,
+          updatedAt: "2026-10-21T11:00:00.000Z",
+        },
+      }),
+      now: () => new Date("2026-10-21T10:00:00.000Z"),
+    });
+    const server = (positionSeconds: number, updatedAt: string) =>
+      queue.remember("mia", "arrival", {
+        positionSeconds,
+        completed: false,
+        updatedAt,
+      });
+    const resumeAt = () => queue.resumeAt("mia", "arrival");
+
+    expect(resumeAt()).toBeNull();
+    server(300, "2026-10-21T09:00:00.000Z");
+    expect(resumeAt()).toBe(300);
+    expect(queue.resumeAt("guest", "arrival")).toBeNull();
+
+    // Played offline since: an older answer from the server doesn't undo it.
+    queue.record(update);
+    server(300, "2026-10-21T09:00:00.000Z");
+    expect(resumeAt()).toBe(600);
+
+    await queue.flush("mia");
+    expect(resumeAt()).toBe(1200);
+
+    queue.record({ ...update, completed: true });
+    expect(resumeAt()).toBe(0);
   });
 });
