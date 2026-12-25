@@ -125,6 +125,9 @@ describe("offline progress queue", () => {
 
     await queue.flush("mia");
     expect(resumeAt()).toBe(1200);
+    // An answer read before that arrives late, with nothing queued any more.
+    server(300, "2026-10-21T09:00:00.000Z");
+    expect(resumeAt()).toBe(1200);
 
     queue.record({ ...update, completed: true });
     expect(resumeAt()).toBe(0);

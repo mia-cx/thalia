@@ -15,10 +15,10 @@ export type OfflineProgress = {
 };
 
 /** The last known position in an Item, whichever Version it was made on. */
-type Position = Pick<OfflineProgress, "positionSeconds" | "completed">;
+type Position = Pick<OfflineProgress, "positionSeconds" | "completed" | "at">;
 
 /** Progress as the server stores it; null when the user has none on the Item. */
-type ServerProgress = (Position & { updatedAt: string }) | null;
+type ServerProgress = (Omit<Position, "at"> & { updatedAt: string }) | null;
 
 export type ProgressQueueDeps = {
   storage: Pick<Storage, "getItem" | "setItem">;
@@ -84,6 +84,7 @@ export function createProgressQueue(deps: ProgressQueueDeps) {
                 [`${userId}:${itemId}`]: {
                   positionSeconds: position.positionSeconds,
                   completed: position.completed,
+                  at: position.at,
                 },
               },
         ),
@@ -97,20 +98,24 @@ export function createProgressQueue(deps: ProgressQueueDeps) {
 
   let flushing: Promise<number> | undefined;
 
-  /** Keeps the position the server holds, unless a newer one still waits to be sent. */
+  /** Keeps the position the server holds, unless this browser knows a newer one: a slow answer can arrive after it. */
   function remember(
     userId: string,
     itemId: string,
     progress: ServerProgress,
   ): void {
-    const waiting = pending(userId).find((entry) => entry.itemId === itemId);
+    if (progress === null) {
+      if (!pending(userId).some((entry) => entry.itemId === itemId))
+        writePosition(userId, itemId, null);
+      return;
+    }
+    const known = readPositions()[`${userId}:${itemId}`];
     if (
-      waiting !== undefined &&
-      (progress === null ||
-        Date.parse(waiting.at) > Date.parse(progress.updatedAt))
+      known !== undefined &&
+      Date.parse(known.at) > Date.parse(progress.updatedAt)
     )
       return;
-    writePosition(userId, itemId, progress);
+    writePosition(userId, itemId, { ...progress, at: progress.updatedAt });
   }
 
   /** Takes one update off the queue; a newer one recorded since stays. */
