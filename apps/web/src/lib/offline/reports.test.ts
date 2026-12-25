@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { ServerUnreachable } from "../api.ts";
 import { createProgressQueue } from "../offline-progress.ts";
 import { downloadReports } from "./reports.ts";
@@ -9,9 +9,10 @@ type Server = Parameters<typeof downloadReports>[0]["server"];
 function setup() {
   const calls: [name: string, positionSeconds?: number, completed?: boolean][] =
     [];
-  const server = { up: true };
+  const server = { up: true, opening: Promise.resolve() };
   const answer = (name: string) => async (input: object) => {
     if (!server.up) throw new ServerUnreachable();
+    if (name === "open") await server.opening;
     const { positionSeconds, completed } = input as {
       positionSeconds?: number;
       completed?: boolean;
@@ -84,5 +85,23 @@ describe("download reports", () => {
     server.up = false;
     await reports.stop(at(30));
     expect(await queued()).toBe(1);
+  });
+
+  test("a session that opens after the player closed is stopped, never started", async () => {
+    const { calls, server, reports } = setup();
+    let open = () => {};
+    server.opening = new Promise((resolve) => (open = resolve));
+    jest.useFakeTimers();
+    try {
+      reports.start(at(10));
+      const stopped = reports.stop(at(20));
+      jest.advanceTimersByTime(5_000);
+      await stopped;
+    } finally {
+      jest.useRealTimers();
+    }
+    open();
+    await Bun.sleep(0);
+    expect(calls.map(([name]) => name)).toEqual(["open", "stop"]);
   });
 });

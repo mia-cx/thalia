@@ -48,6 +48,8 @@ export function downloadReports(
   const { userId, itemId, versionId, queue, server } = options;
   let scope: { sessionId: string; itemId: string } | undefined;
   let started = false;
+  /** Stop went out; a session that opens after it has nobody left to stop it. */
+  let closed = false;
   let creditsStart: number | null = null;
   /** The newest position not sent yet; an older one is worth nothing. */
   let waiting: ReturnType<typeof queue.record> | undefined;
@@ -71,6 +73,10 @@ export function downloadReports(
       const opened = await server.open({ itemId, versionId });
       creditsStart = opened.creditsStartSeconds;
       scope = { sessionId: opened.sessionId, itemId };
+      if (closed) {
+        await server.stop({ ...scope, positionSeconds });
+        throw new Error("The player closed before its session opened.");
+      }
     }
     if (!started) {
       await server.start({ ...scope, positionSeconds });
@@ -111,6 +117,7 @@ export function downloadReports(
         sending,
         new Promise((resolve) => setTimeout(resolve, stopWaitMs)),
       ]);
+      closed = true;
       const { positionSeconds, completed } = entry;
       if (scope !== undefined)
         try {
