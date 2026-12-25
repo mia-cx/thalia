@@ -659,7 +659,11 @@ describe.skipIf(!databaseUrl)("progressive playback", () => {
             console.log("STREAM ERR", stream.status, await stream.text());
           expect(stream.status).toBe(200);
           expect(stream.headers.get("content-type")).toBe("video/mp4");
-          expect(stream.headers.get("x-stream-offset")).toBe("0");
+          // The AAC delay, one frame of 1024 samples, streams before source zero.
+          expect(Number(stream.headers.get("x-stream-offset"))).toBeCloseTo(
+            -1024 / 48_000,
+            2,
+          );
           const reader = stream.body?.getReader();
           const head = await reader?.read();
           expect(head?.value?.length).toBeGreaterThan(0);
