@@ -81,7 +81,7 @@ export function parseStreamHead(head: Uint8Array): StreamHead | null {
             }
             if (media.type === "mdhd") {
               scale = view.getUint32(
-                media.start + (view.getUint8(media.start) === 1 ? 28 : 20),
+                media.start + (view.getUint8(media.start) === 1 ? 20 : 12),
               );
             }
           }
