@@ -366,7 +366,7 @@ export async function resolvePlaySession(
 /**
  * Opens a session for a client that plays its own copy of a Version, such as a
  * download, so it reports like a streamed one. It counts as direct play and
- * hands out no media URL.
+ * needs the download permission.
  */
 export async function openPlayback(
   db: Database,
@@ -378,6 +378,8 @@ export async function openPlayback(
     caller.user.id,
     input.itemId,
     input.versionId,
+    // The session also grants the original at any bitrate, as a download does.
+    "download",
   );
   const session = await insertSession(db, caller, input.itemId, version.id);
   return {
