@@ -188,6 +188,7 @@ $effect(() => {
             )?.durationSeconds ?? null,
           startAt: request.startAt,
           streams: request.streams,
+          preferred: request.preferred,
           quality: request.quality,
           paused: request.paused,
           onNotice: request.onNotice,

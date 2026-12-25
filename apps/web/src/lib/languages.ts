@@ -16,6 +16,17 @@ export type Languages = {
   subtitleLanguage: string | null;
 };
 
+/** One spelling per language, so `eng` and `en` match; undefined for a missing or undetermined one. */
+function canonical(language: string | null): string | undefined {
+  if (language === null || language === "und") return undefined;
+  try {
+    return new Intl.Locale(language).toString();
+  } catch {
+    // Files can carry any text as a tag.
+    return language;
+  }
+}
+
 /** The languages playing now. A Version without subtitles says nothing about them. */
 export function playingLanguages(tracks: PlannedTracks | undefined): Languages {
   const languageAt = (
@@ -44,11 +55,12 @@ export function matchStreams(
 ): StreamChoice {
   const choice: StreamChoice = {};
   const find = (kind: VersionStream["kind"], language: string | null) => {
-    if (language === null) return undefined;
+    const wanted = canonical(language);
+    if (wanted === undefined) return undefined;
     const matches = streams.filter(
       (stream) =>
         stream.kind === kind &&
-        stream.language === language &&
+        canonical(stream.language) === wanted &&
         !(kind === "subtitle" && stream.forced),
     );
     return matches.find((stream) => stream.default) ?? matches[0];

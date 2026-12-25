@@ -21,6 +21,8 @@ export type PlaybackOptions = {
   paused?: boolean;
   /** The audio and subtitle Streams to play; the server picks what is absent. */
   streams: StreamChoice;
+  /** The Streams are only preferred: a Version that can't play them plays its defaults. */
+  preferred: boolean;
   /** The quality menu's choice: `"auto"`, `"original"` or a rung name. */
   quality: string;
   onNotice: (notice: PlayerNotice) => void;
@@ -311,12 +313,19 @@ export function play(options: PlaybackOptions) {
       at =
         options.startAt ??
         (await client.playback.resume({ itemId, versionId })).positionSeconds;
-      planned = await client.playback.plan({
-        itemId,
-        versionId,
-        profile: browserProfile(),
-        quality: options.quality,
-        ...options.streams,
+      const plan = (streams: StreamChoice) =>
+        client.playback.plan({
+          itemId,
+          versionId,
+          profile: browserProfile(),
+          quality: options.quality,
+          ...streams,
+        });
+      planned = await plan(options.streams).catch((error: unknown) => {
+        const { code } = readFailure(error);
+        const unplayable = code === "CONFLICT" || code === "BAD_REQUEST";
+        if (options.preferred && unplayable) return plan({});
+        throw error;
       });
     } catch (error) {
       // The server is indexing the Version for streaming; keep the spinner up

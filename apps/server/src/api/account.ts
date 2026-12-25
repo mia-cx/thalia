@@ -86,7 +86,7 @@ export const accountProcedures = {
           preferDirectStream: Schema.optional(Schema.Boolean),
           autoplayNextEpisode: Schema.optional(Schema.Boolean),
           audioLanguage: Schema.optional(Language),
-          subtitleLanguage: Schema.optional(Language),
+          subtitleLanguage: Schema.optional(Schema.NullOr(Language)),
         }),
       ),
     )

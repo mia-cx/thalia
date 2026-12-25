@@ -48,6 +48,18 @@ describe("matchStreams", () => {
       { audioStreamIndex: 2 },
     ],
     [
+      "different spellings of a language match",
+      { audioLanguage: "en", subtitleLanguage: "ENG" },
+      brazilianDefault,
+      { audioStreamIndex: 2, subtitleStreamIndex: 4 },
+    ],
+    [
+      "undetermined languages never match",
+      { audioLanguage: "und", subtitleLanguage: null },
+      [stream(1, "audio", "eng", { default: true }), stream(2, "audio", "und")],
+      {},
+    ],
+    [
       "subtitles skip forced Streams",
       { audioLanguage: null, subtitleLanguage: "eng" },
       brazilianDefault,

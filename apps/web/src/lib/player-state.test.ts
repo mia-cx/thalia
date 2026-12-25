@@ -370,15 +370,40 @@ describe("player state", () => {
     await player.chooseSubtitles(3);
     requests[2]?.onTracks(tracks());
     await player.chooseSubtitles(null);
-    requests[3]?.onTracks(tracks());
+    requests[3]?.onTracks(
+      tracks({
+        subtitleStreams: [
+          {
+            index: 5,
+            title: null,
+            codec: "srt",
+            language: null,
+            forced: false,
+          },
+        ],
+      }),
+    );
+    // An untagged Stream takes back an earlier "off".
+    await player.chooseSubtitles(5);
+    requests[4]?.onTracks(tracks());
     expect(picked).toEqual([
       { audioLanguage: "jpn" },
       { subtitleLanguage: "fra" },
       { subtitleLanguage: "off" },
+      { subtitleLanguage: null },
     ]);
 
     await player.chooseVersion("v2");
-    expect(requests[4]?.streams).toEqual({ audioStreamIndex: 4 });
+    expect(requests[5]?.streams).toEqual({ audioStreamIndex: 4 });
+    // Only what the player chose by itself may give way to the defaults.
+    expect(requests.map((request) => request.preferred)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
   });
 
   test("a notice shows and holds the controls; retry reopens and clears it", async () => {
