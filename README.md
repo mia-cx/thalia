@@ -33,7 +33,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 
 ## License
 
-[MCX](./LICENSE): MPL 2.0 with network use counted as distribution.
+[Mozilla Public License 2.0](./LICENSE)
 
 ## Layout
 
