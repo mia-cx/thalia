@@ -90,21 +90,38 @@ export async function writeClientPreference(
     });
 }
 
+type PlaybackPreferences = Pick<
+  typeof userSettings.$inferSelect,
+  | "preferDirectStream"
+  | "autoplayNextEpisode"
+  | "audioLanguage"
+  | "subtitleLanguage"
+>;
+
 /** Reads a user's playback preferences; a user with no settings row gets the defaults. */
 export async function readPlaybackPreferences(
   db: Database,
   actorId: string,
   userId: string,
-): Promise<{ preferDirectStream: boolean; autoplayNextEpisode: boolean }> {
+): Promise<PlaybackPreferences> {
   await requireAccountAccess(db, actorId, userId);
   const [row] = await db
     .select({
       preferDirectStream: userSettings.preferDirectStream,
       autoplayNextEpisode: userSettings.autoplayNextEpisode,
+      audioLanguage: userSettings.audioLanguage,
+      subtitleLanguage: userSettings.subtitleLanguage,
     })
     .from(userSettings)
     .where(eq(userSettings.userId, userId));
-  return row ?? { preferDirectStream: false, autoplayNextEpisode: true };
+  return (
+    row ?? {
+      preferDirectStream: false,
+      autoplayNextEpisode: true,
+      audioLanguage: null,
+      subtitleLanguage: null,
+    }
+  );
 }
 
 /** Writes a user's playback preferences; omitted fields keep their stored value. */
@@ -112,7 +129,7 @@ export async function writePlaybackPreferences(
   db: Database,
   actorId: string,
   userId: string,
-  input: { preferDirectStream?: boolean; autoplayNextEpisode?: boolean },
+  input: Partial<PlaybackPreferences>,
 ): Promise<void> {
   await requireAccountAccess(db, actorId, userId);
   const fields = Object.fromEntries(

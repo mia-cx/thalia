@@ -69,6 +69,8 @@ describe.skipIf(!databaseUrl)("self-service account", () => {
           password: "set",
           preferDirectStream: false,
           autoplayNextEpisode: true,
+          audioLanguage: null,
+          subtitleLanguage: null,
         });
 
         const renamed = await client.account.update({
@@ -81,6 +83,8 @@ describe.skipIf(!databaseUrl)("self-service account", () => {
           password: "set",
           preferDirectStream: false,
           autoplayNextEpisode: true,
+          audioLanguage: null,
+          subtitleLanguage: null,
         });
         expect(await client.account.get()).toEqual(renamed);
       } finally {
@@ -142,6 +146,14 @@ describe.skipIf(!databaseUrl)("self-service account", () => {
           autoplayNextEpisode: false,
         });
         expect(await client.account.get()).toEqual(autoplay);
+
+        await client.account.update({ audioLanguage: "eng" });
+        await client.account.update({ subtitleLanguage: "off" });
+        expect(await client.account.get()).toEqual({
+          ...autoplay,
+          audioLanguage: "eng",
+          subtitleLanguage: "off",
+        });
 
         // Fields outside the schema are dropped: the caller's own row is the
         // only one a PATCH can ever touch.
