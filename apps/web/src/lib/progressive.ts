@@ -18,6 +18,8 @@ const lowWaterSeconds = 60;
 const reachSeconds = 5;
 // On a full buffer drop everything older than this far behind the position.
 const trimBehindSeconds = 10;
+// How long the browser gets to become playable once the buffer is full.
+const startGraceMs = 10_000;
 
 /**
  * Feeds a progressive fMP4 stream into a SourceBuffer in segments mode.
@@ -79,6 +81,24 @@ export function attachProgressive(
       buffer?.addEventListener("updateend", () => resolve(), { once: true }),
     );
 
+  /**
+   * Call with a full buffer. More data cannot help a browser that still can't
+   * play at the position, so after a grace period that is a failure. False
+   * when the fetch is over.
+   */
+  const playable = async (current: AbortController): Promise<boolean> => {
+    const deadline = Date.now() + startGraceMs;
+    while (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+      if (Date.now() >= deadline) {
+        fail();
+        current.abort();
+      }
+      if (current.signal.aborted || closed.signal.aborted) return false;
+      await waitForProgress(current);
+    }
+    return true;
+  };
+
   const waitWhileFull = async () => {
     while (bufferedAhead() > lowWaterSeconds && !closed.signal.aborted) {
       await new Promise<void>((resolve) =>
@@ -108,6 +128,7 @@ export function attachProgressive(
           throw error;
       }
       if (current.signal.aborted || closed.signal.aborted) return false;
+      if (!(await playable(current))) return false;
       // The buffer is full: drop old data, or when nothing is evictable wait
       // for playback to make room.
       const end = Math.max(0, video.currentTime - trimBehindSeconds);
@@ -120,14 +141,26 @@ export function attachProgressive(
     }
   };
 
+  // A failure waits to be reported until the buffer runs dry; a new run cancels it.
+  let pendingFailure: AbortController | null = null;
+
+  /** Reports the failure once the viewer can see it: when playback can't go on. */
   const fail = () => {
-    if (!failed) {
+    if (failed || pendingFailure !== null) return;
+    const report = () => {
+      pendingFailure = null;
       failed = true;
       options.onError();
-    }
+    };
+    if (video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return report();
+    pendingFailure = new AbortController();
+    const signal = AbortSignal.any([pendingFailure.signal, closed.signal]);
+    video.addEventListener("waiting", report, { once: true, signal });
   };
 
   async function streamFrom(start: number) {
+    pendingFailure?.abort();
+    pendingFailure = null;
     fetching?.abort();
     fetching = new AbortController();
     const current = fetching;
@@ -189,7 +222,10 @@ export function attachProgressive(
         if (done) break;
         if (current.signal.aborted || closed.signal.aborted) return;
         if (!(await append(value, current))) return;
-        if (bufferedAhead() > highWaterSeconds) await waitWhileFull();
+        if (bufferedAhead() > highWaterSeconds) {
+          if (!(await playable(current))) return;
+          await waitWhileFull();
+        }
       }
     } catch {
       if (!current.signal.aborted && !closed.signal.aborted) fail();
@@ -241,7 +277,13 @@ export function attachProgressive(
           // An open-ended stream still plays; duration comes from the data.
         }
       }
-      buffer = mediaSource.addSourceBuffer(options.mime);
+      try {
+        buffer = mediaSource.addSourceBuffer(options.mime);
+      } catch {
+        // The browser refuses the stream's codecs.
+        fail();
+        return;
+      }
       buffer.mode = "segments";
       video.currentTime = options.startAt;
       void streamFrom(options.startAt);
