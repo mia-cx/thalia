@@ -1,5 +1,13 @@
 import { watch } from "node:fs";
 
+/** An input throttle in multiples of real time, after an unthrottled burst. */
+export type ReadRate = {
+  rate: number;
+  initialBurstSeconds: number;
+  /** The rate that makes up for lag; ffmpeg 8 and later only, which default to 1.05 times `rate`. */
+  catchupRate?: number;
+};
+
 /** Everything one ffmpeg remux run needs: the input, the timeline, where to start and where to write. */
 export type RemuxRun = {
   inputPath: string;
@@ -9,26 +17,39 @@ export type RemuxRun = {
   videoCodec: string; // probed codec name, "hevc" gets -tag:v hvc1
   /** The audio Stream to copy, counted among audio Streams; absent copies the first when the File has one. */
   audioStream?: number;
-  readRate?: { rate: number; initialBurstSeconds: number }; // optional throttle, tests only
+  readRate?: ReadRate; // optional throttle, tests only
   /** The engine decided the client plays the HDR10 base layer of a profile 7 or 8 source. */
   stripDolbyVision?: boolean;
 };
+
+/** The input options that throttle a run; none without a read rate. */
+export function readRateArguments(readRate: ReadRate | undefined) {
+  if (readRate === undefined) return [];
+  const args = [
+    "-readrate",
+    String(readRate.rate),
+    "-readrate_initial_burst",
+    String(readRate.initialBurstSeconds),
+  ];
+  if (readRate.catchupRate !== undefined) {
+    args.push("-readrate_catchup", String(readRate.catchupRate));
+  }
+  return args;
+}
 
 /** The input options of a segmenting run: optional throttle, then the seek to its first segment. */
 export function inputArguments(
   boundariesSeconds: readonly number[],
   startIndex: number,
-  readRate?: RemuxRun["readRate"],
+  readRate?: ReadRate,
 ) {
-  const args = ["-hide_banner", "-loglevel", "error", "-nostdin"];
-  if (readRate !== undefined) {
-    args.push(
-      "-readrate",
-      String(readRate.rate),
-      "-readrate_initial_burst",
-      String(readRate.initialBurstSeconds),
-    );
-  }
+  const args = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-nostdin",
+    ...readRateArguments(readRate),
+  ];
   if (startIndex > 0) {
     // The seek time is ceiled so a keyframe exactly at the boundary stays in the run.
     const boundary = boundariesSeconds[startIndex] ?? 0;

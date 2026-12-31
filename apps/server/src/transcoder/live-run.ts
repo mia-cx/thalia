@@ -1,6 +1,6 @@
 import { watch } from "node:fs";
 import type { PlaybackDecision } from "../playback/decisions.ts";
-import { audioMap } from "./remux.ts";
+import { audioMap, type ReadRate, readRateArguments } from "./remux.ts";
 
 /** What the engine decided for the video Stream: copy, or re-encode to a rung. */
 export type VideoDecision = PlaybackDecision["video"];
@@ -21,7 +21,7 @@ export type LiveRun = {
   audio?: AudioDecision;
   /** The subtitle Stream, counted among subtitle Streams, burned into a re-encoded video. */
   burnSubtitle?: number;
-  readRate?: { rate: number; initialBurstSeconds: number }; // optional throttle, tests only
+  readRate?: ReadRate; // optional throttle, tests only
 };
 
 /** Audio bitrates of the two re-encode paths, in bits per second. */
@@ -216,15 +216,13 @@ export function liveRunArguments(run: LiveRun) {
   if (run.burnSubtitle !== undefined && run.video.action === "copy") {
     throw new RangeError("Burning a subtitle needs a video re-encode.");
   }
-  const args = ["-hide_banner", "-loglevel", "error", "-nostdin"];
-  if (run.readRate !== undefined) {
-    args.push(
-      "-readrate",
-      String(run.readRate.rate),
-      "-readrate_initial_burst",
-      String(run.readRate.initialBurstSeconds),
-    );
-  }
+  const args = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-nostdin",
+    ...readRateArguments(run.readRate),
+  ];
   if (run.startIndex > 0) {
     // The seek time is ceiled so a keyframe exactly at the boundary stays in the run.
     const boundary = run.boundariesSeconds[run.startIndex] ?? 0;

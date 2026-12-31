@@ -18,6 +18,7 @@ import { startThalia } from "../index.ts";
 import { scanDirectory } from "../libraries/scan.ts";
 import { createLibrary } from "../libraries/service.ts";
 import { createVideoFixture } from "../mediums/video-common/fixtures.ts";
+import { firstSegmentBurst } from "../transcoder/testing.ts";
 import type { thaliaRouter } from "./router.ts";
 
 const device = {
@@ -235,7 +236,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               scratchDir,
               idleMs: 10_000,
               waitMs: 5_000,
-              readRate: { rate: 1, initialBurstSeconds: 3.5 },
+              readRate: firstSegmentBurst,
             },
           });
           let resolveReport: (report: Report) => void = () => {};

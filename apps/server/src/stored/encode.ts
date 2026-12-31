@@ -6,7 +6,7 @@ import { segmentCount } from "../playback/playlists.ts";
 import {
   cutTimes,
   inputArguments,
-  type RemuxRun,
+  type ReadRate,
   segmentArguments,
   startSegmentRun,
 } from "../transcoder/remux.ts";
@@ -30,7 +30,7 @@ export type StoreRun = {
   rung: Rung;
   source: StoreSource;
   folder: string; // absolute `<source file>.thalia/<rung>`
-  readRate?: RemuxRun["readRate"]; // tests only
+  readRate?: ReadRate; // tests only
 };
 
 // A shared init cannot hold AC-3 or E-AC-3: the muxer needs their first

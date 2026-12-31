@@ -17,6 +17,7 @@ import {
   startLiveRun,
   type VideoDecision,
 } from "./live-run.ts";
+import { firstSegmentBurst } from "./testing.ts";
 import { runStartupTrial } from "./trial.ts";
 
 type TranscodeDecision = Extract<VideoDecision, { action: "transcode" }>;
@@ -992,7 +993,7 @@ describe("live runs", () => {
         startIndex: 0,
         directory: runDir,
         video: copy(),
-        readRate: { rate: 1, initialBurstSeconds: 3.5 },
+        readRate: firstSegmentBurst,
       },
       (segments) => batches.push(segments.map((segment) => segment.index)),
     );
@@ -1035,8 +1036,7 @@ describe("live runs", () => {
     }
   }, 15_000);
 
-  // The dovi_rpu bitstream filter arrived in ffmpeg 7.1; the runtime image has
-  // it, the CI runner's apt ffmpeg 6.1 does not.
+  // The dovi_rpu bitstream filter arrived in ffmpeg 7.1.
   const hasDoviFilter = Bun.spawnSync(["ffmpeg", "-hide_banner", "-bsfs"])
     .stdout.toString()
     .includes("dovi_rpu");
