@@ -191,7 +191,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
           const base = `http://127.0.0.1:${server.apiServer?.port}`;
           const page = await openPage();
           try {
-            await signIn(page, base, token, "/admin/users");
+            await signIn(page, base, token, "/web/admin/users");
             await page.eval(fill("addUsername", "newbie"));
             await page.eval(fill("addPassword", "newbie-pass"));
             await page.eval(fill("addDisplayName", "Newbie"));
@@ -207,7 +207,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             });
             if (!created) throw new Error("The account was not created.");
 
-            await signIn(page, base, token, `/admin/users/${created.id}`);
+            await signIn(page, base, token, `/web/admin/users/${created.id}`);
             await page.waitFor(
               "document.querySelector('#access-object') !== null",
             );
@@ -299,7 +299,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
           const base = `http://127.0.0.1:${server.apiServer?.port}`;
           const page = await openPage();
           try {
-            await signIn(page, base, token, "/admin/groups");
+            await signIn(page, base, token, "/web/admin/groups");
             // A slow initial read must not leave a picker under a shrinking skeleton.
             const initialRules = Promise.withResolvers<string>();
             page.on("Fetch.requestPaused", (event: { requestId: string }) =>
@@ -315,7 +315,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Create group')?.click()",
             );
             await page.waitFor(
-              "location.pathname.startsWith('/admin/groups/')",
+              "location.pathname.startsWith('/web/admin/groups/')",
             );
             const requestId = await initialRules.promise;
             await page.waitFor(
@@ -410,7 +410,12 @@ describe.skipIf(!databaseUrl || browser === undefined)(
               ]),
             );
 
-            await signIn(page, base, token, `/admin/libraries/${library.id}`);
+            await signIn(
+              page,
+              base,
+              token,
+              `/web/admin/libraries/${library.id}`,
+            );
             await page.waitFor(
               removeButtonPresent("Remove the View rule for Family"),
             );
@@ -418,7 +423,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
             await click(page, "#access-action");
             expect(await optionLabels(page)).not.toContain("Manage server");
             await pick(page, "View");
-            await signIn(page, base, token, `/shows/${showA.id}`);
+            await signIn(page, base, token, `/web/shows/${showA.id}`);
             await page.waitFor(
               removeButtonPresent("Remove the Download rule for Family"),
             );
@@ -449,7 +454,7 @@ describe.skipIf(!databaseUrl || browser === undefined)(
           const base = `http://127.0.0.1:${server.apiServer?.port}`;
           const page = await openPage();
           try {
-            await signIn(page, base, token, `/admin/users/${newbie.id}`);
+            await signIn(page, base, token, `/web/admin/users/${newbie.id}`);
             await page.waitFor(
               "document.querySelector('#access-object') !== null",
             );
